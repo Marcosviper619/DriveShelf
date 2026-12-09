@@ -4,6 +4,7 @@
 
 ## Versão atual
 
+- Categoria definitiva pela Pasta Raiz: todos os itens sincronizados agora seguem sempre a categoria configurada na pasta raiz (sem trocar quadrinhos por revistas por causa do nome da pasta ou arquivo), pastas como "Quadrinhos e Revistas" são reconhecidas como Quadrinhos e a próxima sincronização corrige automaticamente itens antigos mantendo sinopses, notas, editoras, páginas, capas e favoritos intactos.
 - Nova aba Favoritos e botão de estrela: marque qualquer livro, quadrinho ou revista como favorito na tela de detalhes, visualize a estrela nos cards da biblioteca e acesse sua coleção filtrada por categoria — seus favoritos ficam salvos de forma independente no seu aparelho e nunca são apagados ao sincronizar ou importar catálogos.
 - Filtro por Editora na aba Quadrinhos e exibição da Editora nos detalhes: agora você pode filtrar seus quadrinhos por editoras padronizadas (Marvel, DC Comics, Bonelli, Image, Dark Horse, Vertigo, Disney, Turma da Mônica e outras) e ver a editora em destaque no cabeçalho dos detalhes.
 - Classificação de gêneros muito mais precisa: o app deixou de adivinhar gêneros pelo nome do arquivo (acabando com classificações erradas), usando agora apenas as categorias oficiais da busca online para livros e o caminho das pastas junto à editora oficial para quadrinhos.

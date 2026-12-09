@@ -447,6 +447,26 @@ interface MediaItemDao {
     @Query("SELECT * FROM media_items WHERE isFavorite = 1 ORDER BY displayTitle COLLATE NOCASE ASC")
     fun observeFavorites(): Flow<List<MediaItemEntity>>
 
+    /**
+     * Retroactively corrects items under root folders configured as QUADRINHOS that were previously
+     * misclassified as REVISTAS, preserving all metadata, covers, downloads, and local favorites.
+     */
+    @Query(
+        """
+        UPDATE media_items
+        SET category = 'QUADRINHOS'
+        WHERE category = 'REVISTAS'
+          AND (
+              rootFolderId IN (SELECT driveFolderId FROM root_folders WHERE category = 'QUADRINHOS')
+              OR parentFolderId IN (
+                  SELECT folderId FROM folders
+                  WHERE rootFolderId IN (SELECT driveFolderId FROM root_folders WHERE category = 'QUADRINHOS')
+              )
+          )
+        """
+    )
+    suspend fun reconcileMisclassifiedComicsUnderComicRoots(): Int
+
     @Query(
         """
         UPDATE media_items SET
@@ -985,6 +1005,16 @@ interface FolderDao {
         }
     }
 
+    @Query(
+        """
+        UPDATE folders
+        SET category = 'QUADRINHOS'
+        WHERE category = 'REVISTAS'
+          AND rootFolderId IN (SELECT driveFolderId FROM root_folders WHERE category = 'QUADRINHOS')
+        """
+    )
+    suspend fun reconcileMisclassifiedComicFoldersUnderComicRoots(): Int
+
     @Query("DELETE FROM folders WHERE rootFolderId = :rootFolderId")
     suspend fun deleteByRootFolderId(rootFolderId: String)
 
@@ -1021,6 +1051,19 @@ interface SeriesDao {
 
     @Upsert
     suspend fun upsert(series: SeriesEntity)
+
+    @Query(
+        """
+        UPDATE series
+        SET category = 'QUADRINHOS'
+        WHERE category = 'REVISTAS'
+          AND folderId IN (
+              SELECT folderId FROM folders
+              WHERE rootFolderId IN (SELECT driveFolderId FROM root_folders WHERE category = 'QUADRINHOS')
+          )
+        """
+    )
+    suspend fun reconcileMisclassifiedComicSeriesUnderComicRoots(): Int
 
     @Query("DELETE FROM series")
     suspend fun deleteAll()

@@ -32,6 +32,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,6 +43,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.remote.drive.DriveFileDto
+import com.example.data.sync.DriveSyncEngine
 import com.example.domain.model.MediaCategory
 import com.example.ui.viewmodel.DriveFolderPickerState
 import com.example.ui.viewmodel.DrivePickerSource
@@ -62,6 +64,15 @@ fun DriveFolderPickerDialog(
     val isVirtualRoot = currentNode == null ||
         currentNode.id == DrivePickerSource.MY_DRIVE.rootId ||
         currentNode.id == DrivePickerSource.SHARED_WITH_ME.rootId
+
+    LaunchedEffect(currentNode?.id) {
+        if (currentNode != null && !isVirtualRoot) {
+            selectedCategory = DriveSyncEngine.classifyCategoryByNameOrPath(
+                nameOrPath = currentNode.name,
+                fallback = selectedCategory
+            )
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,

@@ -74,15 +74,33 @@ class DriveSyncEngine(
             "_driveshelf_capas"
         )
 
-        private val MAGAZINE_PATH_KEYWORDS = setOf(
-            "REVISTAS",
+        private val COMIC_NAME_KEYWORDS = setOf(
+            "QUADRINHO",
+            "QUADRINHOS",
+            "HQ",
+            "HQS",
+            "COMIC",
+            "COMICS",
+            "GIBI",
+            "GIBIS",
+            "MANGA",
+            "MANGAS"
+        )
+
+        private val MAGAZINE_NAME_KEYWORDS = setOf(
             "REVISTA",
-            "MAD",
-            "ALBUNS",
-            "ALMANAQUE",
-            "ALMANAQUES",
-            "EDICAO",
-            "EDICOES"
+            "REVISTAS",
+            "MAGAZINE",
+            "MAGAZINES"
+        )
+
+        private val BOOK_NAME_KEYWORDS = setOf(
+            "LIVRO",
+            "LIVROS",
+            "EBOOK",
+            "EBOOKS",
+            "BOOK",
+            "BOOKS"
         )
 
         fun isIgnoredFolderName(name: String): Boolean {
@@ -91,21 +109,45 @@ class DriveSyncEngine(
         }
 
         /**
-         * Classifies any file or folder whose ancestor path contains magazine keywords
-         * (REVISTAS, MAD, ÁLBUNS, ALMANAQUE, EDIÇÃO) as MediaCategory.REVISTAS,
-         * even if its root folder was configured as QUADRINHOS.
+         * Classifies a folder name or path automatically when no explicit RootFolderEntity category
+         * is configured. Always checks comic keywords ("quadrinho", "hq", "comic", etc.) BEFORE
+         * "revista", so folders like "Quadrinhos e Revistas" or "Revistas e Quadrinhos" always
+         * resolve to [MediaCategory.QUADRINHOS].
          */
-        fun resolveEffectiveCategory(defaultCategory: MediaCategory, ancestorPath: String): MediaCategory {
-            if (defaultCategory == MediaCategory.REVISTAS) return MediaCategory.REVISTAS
-            val noAccentsUpper = Normalizer.normalize(ancestorPath, Normalizer.Form.NFD)
+        fun classifyCategoryByNameOrPath(
+            nameOrPath: String,
+            fallback: MediaCategory = MediaCategory.LIVROS
+        ): MediaCategory {
+            val noAccentsUpper = Normalizer.normalize(nameOrPath, Normalizer.Form.NFD)
                 .replace(Regex("\\p{Mn}+"), "")
                 .uppercase(Locale.ROOT)
             val tokens = noAccentsUpper.split(Regex("[^A-Z0-9]+")).filter { it.isNotBlank() }
-            return if (tokens.any { it in MAGAZINE_PATH_KEYWORDS }) {
-                MediaCategory.REVISTAS
-            } else {
-                defaultCategory
+
+            if (tokens.any { it in COMIC_NAME_KEYWORDS } ||
+                noAccentsUpper.contains("QUADRINHO") ||
+                noAccentsUpper.contains("COMIC")
+            ) {
+                return MediaCategory.QUADRINHOS
             }
+            if (tokens.any { it in MAGAZINE_NAME_KEYWORDS } ||
+                noAccentsUpper.contains("REVISTA") ||
+                noAccentsUpper.contains("MAGAZINE")
+            ) {
+                return MediaCategory.REVISTAS
+            }
+            if (tokens.any { it in BOOK_NAME_KEYWORDS }) {
+                return MediaCategory.LIVROS
+            }
+            return fallback
+        }
+
+        /**
+         * Root folder priority: every synced folder and file strictly inherits the category
+         * configured on its [RootFolderEntity], without being overridden by filename or subfolder
+         * heuristics.
+         */
+        fun resolveEffectiveCategory(rootCategory: MediaCategory, @Suppress("UNUSED_PARAMETER") ancestorPath: String): MediaCategory {
+            return rootCategory
         }
     }
 
@@ -431,7 +473,7 @@ class DriveSyncEngine(
                             "${root.name}/${dto.name}"
                         }
 
-                        val effectiveCategory = resolveEffectiveCategory(root.category, fullPath)
+                        val effectiveCategory = root.category
                         val seriesId = if (effectiveCategory == MediaCategory.QUADRINHOS || effectiveCategory == MediaCategory.REVISTAS) {
                             "series_${dto.id}"
                         } else {
@@ -603,6 +645,12 @@ class DriveSyncEngine(
         var foldersScanned = initialFoldersScanned
         var filesIndexed = initialFilesIndexed
 
+        // Retroactive category repair: align any items/folders/series under QUADRINHOS roots that were
+        // previously misclassified as REVISTAS, keeping all metadata, covers, and isFavorite intact.
+        folderDao.reconcileMisclassifiedComicFoldersUnderComicRoots()
+        seriesDao.reconcileMisclassifiedComicSeriesUnderComicRoots()
+        mediaItemDao.reconcileMisclassifiedComicsUnderComicRoots()
+
         val folderMap = folderDao.getAllFolders().associateBy { it.folderId }.toMutableMap()
         val rootsById = rootFolderDao.getAll().associateBy { it.driveFolderId }
         if (folderMap.isEmpty()) return foldersScanned to filesIndexed
@@ -641,7 +689,7 @@ class DriveSyncEngine(
                 if (file.mimeType == DriveApiService.FOLDER_MIME_TYPE) {
                     if (isIgnoredFolderName(file.name)) continue
                     val fullPath = "${matchedParent.fullPath}/${file.name}"
-                    val effectiveCategory = resolveEffectiveCategory(root.category, fullPath)
+                    val effectiveCategory = root.category
                     val seriesId = if (effectiveCategory == MediaCategory.QUADRINHOS || effectiveCategory == MediaCategory.REVISTAS) {
                         "series_${file.id}"
                     } else {
@@ -730,8 +778,7 @@ class DriveSyncEngine(
         val ancestorPath = parentFolder?.fullPath ?: fallbackRoot.name
         val drivePath = "$ancestorPath/${dto.name}"
 
-        val baseCategory = parentFolder?.category ?: fallbackRoot.category
-        val category = resolveEffectiveCategory(baseCategory, ancestorPath)
+        val category = fallbackRoot.category
         val parsed = FilenameParser.parse(
             rawFileName = dto.name,
             parentFolderName = parentFolderName,
