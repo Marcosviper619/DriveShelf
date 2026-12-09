@@ -1,0 +1,582 @@
+package com.example.data.sync
+
+import com.example.data.local.SettingsRepository
+import com.example.data.local.dao.DriveFileSyncPayload
+import com.example.data.local.dao.FolderDao
+import com.example.data.local.dao.MediaItemDao
+import com.example.data.local.dao.RootFolderDao
+import com.example.data.local.dao.SeriesDao
+import com.example.data.local.dao.SyncCheckpointDao
+import com.example.data.local.entity.FolderEntity
+import com.example.data.local.entity.RootFolderEntity
+import com.example.data.local.entity.SeriesEntity
+import com.example.data.local.entity.SyncCheckpointEntity
+import com.example.data.remote.drive.DriveApiService
+import com.example.data.remote.drive.DriveFileDto
+import com.example.domain.model.MediaCategory
+import com.example.domain.model.MetadataStatus
+import com.example.domain.model.SupportedFormats
+import com.example.domain.util.FilenameParser
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import retrofit2.HttpException
+import java.time.Instant
+
+data class SyncProgress(
+    val phaseLabel: String,
+    val foldersScanned: Int,
+    val filesIndexed: Int
+)
+
+data class SyncSummary(
+    val foldersScanned: Int,
+    val filesIndexed: Int,
+    val wasDeltaSync: Boolean
+)
+
+/**
+ * High-performance Google Drive v3 sync engine built for 50,000+ file libraries:
+ * - Groups at most MAX_PARENTS_PER_BATCH = 15 parent IDs per Drive API query (avoids HTTP 400/414).
+ * - Uses pageSize=1000 and minimal fields mask.
+ * - Persists SyncCheckpointEntity after every batch/page so drops resume seamlessly.
+ * - Writes into Room in chunked(500) transactions without overwriting enriched metadata or downloads.
+ * - Stores global startPageToken in DataStore for fast changes.list Delta Sync, running initial scan
+ *   only for newly added root folders (needsInitialScan = true) or explicit full reindex.
+ */
+class DriveSyncEngine(
+    private val driveApi: DriveApiService,
+    private val rootFolderDao: RootFolderDao,
+    private val folderDao: FolderDao,
+    private val seriesDao: SeriesDao,
+    private val mediaItemDao: MediaItemDao,
+    private val checkpointDao: SyncCheckpointDao,
+    private val settingsRepository: SettingsRepository
+) {
+    companion object {
+        const val MAX_PARENTS_PER_BATCH = 15
+        private const val PAGE_SIZE = 1000
+        private const val MAX_RETRIES = 4
+    }
+
+    suspend fun sync(
+        fullReindex: Boolean = false,
+        onProgress: suspend (SyncProgress) -> Unit
+    ): SyncSummary {
+        val roots = rootFolderDao.getAll()
+        if (roots.isEmpty()) {
+            return SyncSummary(0, 0, wasDeltaSync = false)
+        }
+
+        if (fullReindex) {
+            checkpointDao.clearCheckpoint()
+            settingsRepository.setDriveStartPageToken(null)
+            rootFolderDao.markAllForFullRescan()
+        }
+
+        var checkpoint = checkpointDao.getCheckpoint()?.takeIf { it.isActive }
+        var totalFoldersScanned = checkpoint?.foldersScanned ?: 0
+        var totalFilesIndexed = checkpoint?.filesIndexed ?: 0
+
+        val currentGlobalToken = settingsRepository.getSnapshot().driveStartPageToken
+
+        // Capture a fresh startPageToken BEFORE any initial scan so changes occurring during
+        // a massive 50k scan are picked up cleanly on the next incremental sync.
+        val tokenToSaveAfterInitial: String? = if (currentGlobalToken.isNullOrBlank()) {
+            onProgress(SyncProgress("Preparando token incremental…", totalFoldersScanned, totalFilesIndexed))
+            executeWithBackoff { driveApi.getStartPageToken() }.startPageToken
+        } else {
+            null
+        }
+
+        // 1. Run initial scan ONLY for roots that need it (all roots on first sync, or newly added roots)
+        val rootsNeedingScan = rootFolderDao.getPendingInitialScan()
+        val orderedRootsToScan = if (checkpoint?.activeRootFolderId != null) {
+            val activeId = checkpoint.activeRootFolderId
+            val active = rootsNeedingScan.firstOrNull { it.driveFolderId == activeId }
+            val others = rootsNeedingScan.filterNot { it.driveFolderId == activeId }
+            listOfNotNull(active) + others
+        } else {
+            rootsNeedingScan
+        }
+
+        for (root in orderedRootsToScan) {
+            currentCoroutineContext().ensureActive()
+            val resumeForThisRoot = checkpoint?.takeIf { it.activeRootFolderId == root.driveFolderId }
+            val rootResult = scanRootFolder(
+                root = root,
+                resumeCheckpoint = resumeForThisRoot,
+                initialFoldersScanned = totalFoldersScanned,
+                initialFilesIndexed = totalFilesIndexed,
+                onProgress = onProgress
+            )
+            totalFoldersScanned = rootResult.first
+            totalFilesIndexed = rootResult.second
+            checkpoint = null
+            rootFolderDao.updateScanState(
+                driveFolderId = root.driveFolderId,
+                needsScan = false,
+                syncedAt = System.currentTimeMillis()
+            )
+            checkpointDao.clearCheckpoint()
+        }
+
+        if (tokenToSaveAfterInitial != null) {
+            settingsRepository.setDriveStartPageToken(tokenToSaveAfterInitial)
+        }
+
+        // 2. If we already had a global startPageToken before this run, apply incremental Delta Sync
+        val ranDeltaSync = if (!currentGlobalToken.isNullOrBlank()) {
+            val deltaResult = runDeltaSync(
+                startPageToken = currentGlobalToken,
+                initialFoldersScanned = totalFoldersScanned,
+                initialFilesIndexed = totalFilesIndexed,
+                onProgress = onProgress
+            )
+            totalFoldersScanned = deltaResult.first
+            totalFilesIndexed = deltaResult.second
+            true
+        } else {
+            false
+        }
+
+        onProgress(SyncProgress("Atualizando contadores…", totalFoldersScanned, totalFilesIndexed))
+        mediaItemDao.recalculateFolderItemCounts()
+        settingsRepository.setLastSyncTimestamp(System.currentTimeMillis())
+
+        return SyncSummary(
+            foldersScanned = totalFoldersScanned,
+            filesIndexed = totalFilesIndexed,
+            wasDeltaSync = ranDeltaSync
+        )
+    }
+
+    private suspend fun scanRootFolder(
+        root: RootFolderEntity,
+        resumeCheckpoint: SyncCheckpointEntity?,
+        initialFoldersScanned: Int,
+        initialFilesIndexed: Int,
+        onProgress: suspend (SyncProgress) -> Unit
+    ): Pair<Int, Int> {
+        var foldersScanned = initialFoldersScanned
+        var filesIndexed = initialFilesIndexed
+
+        // Ensure root itself exists in folders table
+        val rootFolderEntity = FolderEntity(
+            folderId = root.driveFolderId,
+            parentFolderId = null,
+            rootFolderId = root.driveFolderId,
+            name = root.name,
+            fullPath = root.name,
+            category = root.category,
+            seriesId = null
+        )
+        folderDao.upsertFoldersChunked(listOf(rootFolderEntity))
+
+        val folderMap = mutableMapOf<String, FolderEntity>()
+        folderDao.getFoldersByRoot(root.driveFolderId).forEach { folderMap[it.folderId] = it }
+        folderMap[root.driveFolderId] = rootFolderEntity
+
+        // ---- PHASE 1: SUBFOLDER TREE DISCOVERY (max 15 parents per query) ----
+        val skipFolderPhase = resumeCheckpoint?.phase == "FILES"
+        if (!skipFolderPhase) {
+            val queue = ArrayDeque<String>()
+            val restoredQueue = resumeCheckpoint?.pendingFolderQueueCsv
+                ?.split(',')
+                ?.filter { it.isNotBlank() }
+                .orEmpty()
+            if (restoredQueue.isNotEmpty()) {
+                queue.addAll(restoredQueue)
+            } else {
+                queue.add(root.driveFolderId)
+            }
+
+            while (queue.isNotEmpty()) {
+                currentCoroutineContext().ensureActive()
+                val parentBatch = mutableListOf<String>()
+                while (parentBatch.size < MAX_PARENTS_PER_BATCH && queue.isNotEmpty()) {
+                    parentBatch.add(queue.removeFirst())
+                }
+
+                val query = buildParentsOrClause(parentBatch) +
+                    " and mimeType = '${DriveApiService.FOLDER_MIME_TYPE}' and trashed = false"
+
+                var pageToken: String? = null
+                do {
+                    currentCoroutineContext().ensureActive()
+                    val response = executeWithBackoff {
+                        driveApi.listFiles(
+                            query = query,
+                            pageSize = PAGE_SIZE,
+                            pageToken = pageToken,
+                            fields = DriveApiService.DEFAULT_FOLDER_FIELDS
+                        )
+                    }
+
+                    val discoveredFolders = mutableListOf<FolderEntity>()
+                    val discoveredSeries = mutableListOf<SeriesEntity>()
+
+                    for (dto in response.files) {
+                        val parentId = dto.parents?.firstOrNull { folderMap.containsKey(it) }
+                            ?: dto.parents?.firstOrNull()
+                            ?: root.driveFolderId
+                        val parentFolder = folderMap[parentId]
+                        val fullPath = if (parentFolder != null) {
+                            "${parentFolder.fullPath}/${dto.name}"
+                        } else {
+                            "${root.name}/${dto.name}"
+                        }
+
+                        val seriesId = if (root.category == MediaCategory.QUADRINHOS || root.category == MediaCategory.REVISTAS) {
+                            "series_${dto.id}"
+                        } else {
+                            null
+                        }
+
+                        val entity = FolderEntity(
+                            folderId = dto.id,
+                            parentFolderId = parentId,
+                            rootFolderId = root.driveFolderId,
+                            name = dto.name,
+                            fullPath = fullPath,
+                            category = root.category,
+                            seriesId = seriesId
+                        )
+                        if (!folderMap.containsKey(dto.id)) {
+                            queue.addLast(dto.id)
+                        }
+                        folderMap[dto.id] = entity
+                        discoveredFolders.add(entity)
+
+                        if (seriesId != null) {
+                            discoveredSeries.add(
+                                SeriesEntity(
+                                    seriesId = seriesId,
+                                    folderId = dto.id,
+                                    title = FilenameParser.cleanSeriesName(dto.name),
+                                    category = root.category,
+                                    metadataStatus = if (root.category == MediaCategory.REVISTAS) {
+                                        MetadataStatus.FOUND
+                                    } else {
+                                        MetadataStatus.PENDING
+                                    }
+                                )
+                            )
+                        }
+                    }
+
+                    if (discoveredFolders.isNotEmpty()) {
+                        folderDao.upsertFoldersChunked(discoveredFolders)
+                        foldersScanned += discoveredFolders.size
+                    }
+                    if (discoveredSeries.isNotEmpty()) {
+                        seriesDao.insertSeriesChunked(discoveredSeries)
+                    }
+
+                    pageToken = response.nextPageToken
+                    onProgress(
+                        SyncProgress(
+                            phaseLabel = "Mapeando pastas (${root.name})…",
+                            foldersScanned = foldersScanned,
+                            filesIndexed = filesIndexed
+                        )
+                    )
+                } while (!pageToken.isNullOrBlank())
+
+                // Save checkpoint after each folder batch
+                checkpointDao.saveCheckpoint(
+                    SyncCheckpointEntity(
+                        isActive = true,
+                        phase = "FOLDERS",
+                        activeRootFolderId = root.driveFolderId,
+                        pendingFolderQueueCsv = queue.joinToString(","),
+                        pendingFileBatchIdsCsv = "",
+                        nextPageToken = null,
+                        foldersScanned = foldersScanned,
+                        filesIndexed = filesIndexed,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+            }
+        }
+
+        // ---- PHASE 2: SUPPORTED FILES INDEXING (max 15 parents per query) ----
+        val remainingFolderIds = if (resumeCheckpoint?.phase == "FILES" &&
+            resumeCheckpoint.pendingFileBatchIdsCsv.isNotBlank()
+        ) {
+            resumeCheckpoint.pendingFileBatchIdsCsv.split(',').filter { it.isNotBlank() }.toMutableList()
+        } else {
+            folderMap.keys.toMutableList()
+        }
+
+        var resumePageToken: String? = if (resumeCheckpoint?.phase == "FILES") {
+            resumeCheckpoint.nextPageToken
+        } else {
+            null
+        }
+
+        while (remainingFolderIds.isNotEmpty()) {
+            currentCoroutineContext().ensureActive()
+            val batchIds = remainingFolderIds.take(MAX_PARENTS_PER_BATCH)
+            val query = buildParentsOrClause(batchIds) +
+                " and mimeType != '${DriveApiService.FOLDER_MIME_TYPE}' and trashed = false"
+
+            var pageToken: String? = resumePageToken
+            resumePageToken = null
+
+            do {
+                currentCoroutineContext().ensureActive()
+                val response = executeWithBackoff {
+                    driveApi.listFiles(
+                        query = query,
+                        pageSize = PAGE_SIZE,
+                        pageToken = pageToken,
+                        fields = DriveApiService.DEFAULT_FILE_FIELDS
+                    )
+                }
+
+                val payloads = response.files.mapNotNull { dto ->
+                    toSyncPayload(dto = dto, folderMap = folderMap, fallbackRoot = root)
+                }
+
+                if (payloads.isNotEmpty()) {
+                    mediaItemDao.upsertDriveFilesChunked(payloads)
+                    filesIndexed += payloads.size
+                }
+
+                pageToken = response.nextPageToken
+
+                checkpointDao.saveCheckpoint(
+                    SyncCheckpointEntity(
+                        isActive = true,
+                        phase = "FILES",
+                        activeRootFolderId = root.driveFolderId,
+                        pendingFolderQueueCsv = "",
+                        pendingFileBatchIdsCsv = remainingFolderIds.joinToString(","),
+                        nextPageToken = pageToken,
+                        foldersScanned = foldersScanned,
+                        filesIndexed = filesIndexed,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+
+                onProgress(
+                    SyncProgress(
+                        phaseLabel = "Indexando ${root.name}…",
+                        foldersScanned = foldersScanned,
+                        filesIndexed = filesIndexed
+                    )
+                )
+            } while (!pageToken.isNullOrBlank())
+
+            // Remove completed batch of <=15 folder IDs and persist checkpoint
+            repeat(batchIds.size) { remainingFolderIds.removeAt(0) }
+            checkpointDao.saveCheckpoint(
+                SyncCheckpointEntity(
+                    isActive = true,
+                    phase = "FILES",
+                    activeRootFolderId = root.driveFolderId,
+                    pendingFolderQueueCsv = "",
+                    pendingFileBatchIdsCsv = remainingFolderIds.joinToString(","),
+                    nextPageToken = null,
+                    foldersScanned = foldersScanned,
+                    filesIndexed = filesIndexed,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+        }
+
+        return foldersScanned to filesIndexed
+    }
+
+    private suspend fun runDeltaSync(
+        startPageToken: String,
+        initialFoldersScanned: Int,
+        initialFilesIndexed: Int,
+        onProgress: suspend (SyncProgress) -> Unit
+    ): Pair<Int, Int> {
+        var foldersScanned = initialFoldersScanned
+        var filesIndexed = initialFilesIndexed
+
+        val folderMap = folderDao.getAllFolders().associateBy { it.folderId }.toMutableMap()
+        val rootsById = rootFolderDao.getAll().associateBy { it.driveFolderId }
+        if (folderMap.isEmpty()) return foldersScanned to filesIndexed
+
+        var pageToken: String? = startPageToken
+        var latestStartToken: String = startPageToken
+
+        while (!pageToken.isNullOrBlank()) {
+            currentCoroutineContext().ensureActive()
+            onProgress(SyncProgress("Sincronização incremental (Delta)…", foldersScanned, filesIndexed))
+
+            val response = executeWithBackoff {
+                driveApi.listChanges(pageToken = pageToken!!)
+            }
+
+            val toDeleteFileIds = mutableListOf<String>()
+            val toUpsertFolders = mutableListOf<FolderEntity>()
+            val toInsertSeries = mutableListOf<SeriesEntity>()
+            val toUpsertPayloads = mutableListOf<DriveFileSyncPayload>()
+
+            for (change in response.changes) {
+                val fileId = change.fileId ?: change.file?.id ?: continue
+                val file = change.file
+                if (change.removed == true || file == null || file.trashed == true) {
+                    toDeleteFileIds.add(fileId)
+                    if (folderMap.remove(fileId) != null) {
+                        folderDao.deleteById(fileId)
+                    }
+                    continue
+                }
+
+                val matchedParent = file.parents?.firstOrNull { folderMap.containsKey(it) }
+                    ?.let { folderMap[it] } ?: continue
+                val root = rootsById[matchedParent.rootFolderId] ?: continue
+
+                if (file.mimeType == DriveApiService.FOLDER_MIME_TYPE) {
+                    val seriesId = if (root.category == MediaCategory.QUADRINHOS || root.category == MediaCategory.REVISTAS) {
+                        "series_${file.id}"
+                    } else {
+                        null
+                    }
+                    val folder = FolderEntity(
+                        folderId = file.id,
+                        parentFolderId = matchedParent.folderId,
+                        rootFolderId = root.driveFolderId,
+                        name = file.name,
+                        fullPath = "${matchedParent.fullPath}/${file.name}",
+                        category = root.category,
+                        seriesId = seriesId
+                    )
+                    folderMap[file.id] = folder
+                    toUpsertFolders.add(folder)
+                    foldersScanned++
+
+                    if (seriesId != null) {
+                        toInsertSeries.add(
+                            SeriesEntity(
+                                seriesId = seriesId,
+                                folderId = file.id,
+                                title = FilenameParser.cleanSeriesName(file.name),
+                                category = root.category,
+                                metadataStatus = if (root.category == MediaCategory.REVISTAS) {
+                                    MetadataStatus.FOUND
+                                } else {
+                                    MetadataStatus.PENDING
+                                }
+                            )
+                        )
+                    }
+                } else {
+                    toSyncPayload(file, folderMap, root)?.let { payload ->
+                        toUpsertPayloads.add(payload)
+                    }
+                }
+            }
+
+            if (toDeleteFileIds.isNotEmpty()) {
+                toDeleteFileIds.chunked(500).forEach { chunk ->
+                    mediaItemDao.deleteByDriveFileIds(chunk)
+                }
+            }
+            if (toUpsertFolders.isNotEmpty()) {
+                folderDao.upsertFoldersChunked(toUpsertFolders)
+            }
+            if (toInsertSeries.isNotEmpty()) {
+                seriesDao.insertSeriesChunked(toInsertSeries)
+            }
+            if (toUpsertPayloads.isNotEmpty()) {
+                mediaItemDao.upsertDriveFilesChunked(toUpsertPayloads)
+                filesIndexed += toUpsertPayloads.size
+            }
+
+            if (!response.newStartPageToken.isNullOrBlank()) {
+                latestStartToken = response.newStartPageToken
+            }
+            pageToken = response.nextPageToken
+        }
+
+        settingsRepository.setDriveStartPageToken(latestStartToken)
+        return foldersScanned to filesIndexed
+    }
+
+    private fun toSyncPayload(
+        dto: DriveFileDto,
+        folderMap: Map<String, FolderEntity>,
+        fallbackRoot: RootFolderEntity
+    ): DriveFileSyncPayload? {
+        if (!SupportedFormats.isSupportedFileName(dto.name)) return null
+        val ext = SupportedFormats.extractExtension(dto.name)
+        val parentId = dto.parents?.firstOrNull { folderMap.containsKey(it) }
+            ?: dto.parents?.firstOrNull()
+            ?: fallbackRoot.driveFolderId
+        val parentFolder = folderMap[parentId]
+        val drivePath = if (parentFolder != null) {
+            "${parentFolder.fullPath}/${dto.name}"
+        } else {
+            "${fallbackRoot.name}/${dto.name}"
+        }
+
+        val parsed = FilenameParser.parse(dto.name)
+        val modifiedEpochMs = dto.modifiedTime?.let {
+            runCatching { Instant.parse(it).toEpochMilli() }.getOrNull()
+        } ?: 0L
+
+        return DriveFileSyncPayload(
+            driveFileId = dto.id,
+            fileName = dto.name,
+            displayTitle = parsed.cleanTitle,
+            authors = parsed.author,
+            issueNumber = parsed.issueNumber,
+            publishedYear = parsed.year,
+            category = parentFolder?.category ?: fallbackRoot.category,
+            rootFolderId = parentFolder?.rootFolderId ?: fallbackRoot.driveFolderId,
+            parentFolderId = parentId,
+            seriesId = parentFolder?.seriesId,
+            drivePath = drivePath,
+            mimeType = dto.mimeType.ifBlank { SupportedFormats.mimeTypeForExtension(ext) },
+            extension = ext,
+            fileSizeBytes = dto.size?.toLongOrNull() ?: 0L,
+            modifiedTime = modifiedEpochMs,
+            thumbnailLink = dto.thumbnailLink
+        )
+    }
+
+    private fun buildParentsOrClause(parentIds: List<String>): String {
+        val parts = parentIds.joinToString(" or ") { id ->
+            val sanitized = id.replace("'", "\\'")
+            "'$sanitized' in parents"
+        }
+        return "($parts)"
+    }
+
+    private suspend fun <T> executeWithBackoff(block: suspend () -> T): T {
+        var attempt = 0
+        var delayMs = 1000L
+        while (true) {
+            try {
+                return block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: HttpException) {
+                val code = e.code()
+                if ((code == 429 || code == 403 || code in 500..599) && attempt < MAX_RETRIES) {
+                    attempt++
+                    delay(delayMs)
+                    delayMs = (delayMs * 2).coerceAtMost(16_000L)
+                } else {
+                    throw e
+                }
+            } catch (e: Exception) {
+                if (attempt < 2) {
+                    attempt++
+                    delay(delayMs)
+                    delayMs *= 2
+                } else {
+                    throw e
+                }
+            }
+        }
+    }
+}

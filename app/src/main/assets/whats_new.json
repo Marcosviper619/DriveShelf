@@ -1,0 +1,13 @@
+{
+  "versionCode": 1,
+  "versionName": "1.0.0-local",
+  "publishedAt": "2026-12-09",
+  "apkUrl": "https://github.com/Marcosviper619/DriveShelf/releases/latest/download/DriveShelf.apk",
+  "highlights": [
+    "Catálogo offline-first de alta performance com Room, busca instantânea FTS4 e paginação Paging 3 para 50.000+ arquivos",
+    "Sincronização ultra-rápida em lotes com Google Drive API v3, checkpoints persistentes e Delta Sync incremental",
+    "Motor de metadados anti-bloqueio (Google Books, Open Library e Comic Vine) com herança por série e extração local de capas",
+    "Downloads offline via SAF com espelhamento de pastas e abertura direta no KOReader, Mihon, ReadEra e Moon+ Reader",
+    "Tema Âmbar Editorial (Escuro Carvão e AMOLED Preto Puro) com 3 modos de visualização na Biblioteca e atualização in-app via GitHub"
+  ]
+}

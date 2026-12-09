@@ -1,0 +1,59 @@
+<resources>
+    <string name="app_name">DriveShelf</string>
+
+    <!-- Bottom Navigation -->
+    <string name="nav_library">Biblioteca</string>
+    <string name="nav_folders">Pastas</string>
+    <string name="nav_downloads">Baixados</string>
+    <string name="nav_settings">Configurações</string>
+
+    <!-- Categories -->
+    <string name="category_all">Todos</string>
+    <string name="category_books">Livros</string>
+    <string name="category_comics">Quadrinhos</string>
+    <string name="category_magazines">Revistas</string>
+
+    <!-- View Modes -->
+    <string name="view_mode_grid_3">Grade 3 colunas</string>
+    <string name="view_mode_grid_2">Grade 2 colunas</string>
+    <string name="view_mode_list">Lista compacta</string>
+
+    <!-- Actions -->
+    <string name="action_sync">Sincronizar</string>
+    <string name="action_full_reindex">Reindexação completa</string>
+    <string name="action_cancel">Cancelar</string>
+    <string name="action_pause">Pausar</string>
+    <string name="action_resume">Retomar</string>
+    <string name="action_download">Baixar</string>
+    <string name="action_open_reader">Abrir no Leitor</string>
+    <string name="action_delete_local">Excluir cópia local</string>
+    <string name="action_enrich_folder">Buscar metadados desta pasta</string>
+    <string name="action_enrich_filter">Buscar metadados do filtro atual</string>
+    <string name="action_edit_metadata">Corrigir metadados</string>
+    <string name="action_refresh_metadata">Atualizar metadados</string>
+    <string name="action_connect_google">Conectar Google Drive</string>
+    <string name="action_disconnect_google">Desconectar</string>
+    <string name="action_choose_drive_folders">Gerenciar pastas do Drive</string>
+    <string name="action_choose_saf_folder">Escolher pasta local (SAF)</string>
+    <string name="action_clear_cover_cache">Limpar cache de capas</string>
+    <string name="action_backup_db">Exportar backup (.zip)</string>
+    <string name="action_restore_db">Restaurar backup (.zip)</string>
+    <string name="action_oauth_guide">Guia de configuração OAuth</string>
+
+    <!-- Notifications -->
+    <string name="notif_channel_sync_name">Sincronização DriveShelf</string>
+    <string name="notif_channel_sync_desc">Progresso de indexação de pastas e arquivos do Google Drive</string>
+    <string name="notif_channel_metadata_name">Enriquecimento de Metadados</string>
+    <string name="notif_channel_metadata_desc">Busca controlada de capas, sinopses e avaliações em lote</string>
+    <string name="notif_channel_downloads_name">Downloads DriveShelf</string>
+    <string name="notif_channel_downloads_desc">Progresso de downloads offline para a pasta local</string>
+
+    <!-- Search & Empty States -->
+    <string name="search_placeholder">Buscar títulos, autores, pastas…</string>
+    <string name="empty_library_title">Sua estante está aguardando</string>
+    <string name="empty_library_subtitle">Conecte sua conta do Google Drive e selecione suas pastas de livros, quadrinhos ou revistas para indexar até 50.000+ títulos com busca instantânea.</string>
+    <string name="empty_downloads_title">Nenhum arquivo offline</string>
+    <string name="empty_downloads_subtitle">Baixe livros, quadrinhos ou revistas para lê-los 100% offline no KOReader, Mihon, ReadEra ou Moon+ Reader.</string>
+    <string name="empty_folders_title">Nenhuma pasta raiz configurada</string>
+    <string name="empty_folders_subtitle">Adicione pastas do Google Drive e classifique cada uma como Livros, Quadrinhos ou Revistas.</string>
+</resources>

@@ -1,0 +1,6 @@
+{
+  "name": "DriveShelf",
+  "description": "Offline-first high-performance Google Drive catalog and downloader for massive book, comic, and magazine libraries.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

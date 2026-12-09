@@ -1,0 +1,282 @@
+package com.example.data.repository
+
+import android.content.Context
+import androidx.paging.Pager
+import androidx.paging.PagingConfig
+import androidx.paging.PagingData
+import androidx.work.Constraints
+import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import androidx.work.workDataOf
+import com.example.data.local.DriveShelfDatabase
+import com.example.data.local.SettingsRepository
+import com.example.data.local.dao.MediaItemDao
+import com.example.data.local.entity.FolderEntity
+import com.example.data.local.entity.MediaItemEntity
+import com.example.data.local.entity.RootFolderEntity
+import com.example.data.local.entity.SeriesEntity
+import com.example.data.metadata.MetadataEnricher
+import com.example.data.remote.drive.DriveApiService
+import com.example.data.remote.drive.DriveFileDto
+import com.example.data.storage.SafStorageManager
+import com.example.domain.model.LibraryFilterState
+import com.example.domain.model.LibraryStats
+import com.example.domain.model.MediaCategory
+import com.example.domain.model.MetadataCandidate
+import com.example.workers.DownloadWorker
+import com.example.workers.DriveSyncWorker
+import com.example.workers.MetadataBatchWorker
+import kotlinx.coroutines.flow.Flow
+
+class LibraryRepository(
+    private val context: Context,
+    private val databaseProvider: () -> DriveShelfDatabase,
+    private val driveApi: DriveApiService,
+    private val metadataEnricher: MetadataEnricher,
+    private val settingsRepository: SettingsRepository,
+    private val safStorageManager: SafStorageManager
+) {
+    private val db: DriveShelfDatabase get() = databaseProvider()
+    private val workManager: WorkManager get() = WorkManager.getInstance(context)
+
+    companion object {
+        private val MANDATORY_PAGING_CONFIG = PagingConfig(
+            pageSize = 40,
+            prefetchDistance = 20,
+            enablePlaceholders = false,
+            maxSize = 200
+        )
+    }
+
+    fun observeLibraryPaged(filter: LibraryFilterState): Flow<PagingData<MediaItemEntity>> {
+        val query = MediaItemDao.buildFilteredQuery(filter)
+        return Pager(
+            config = MANDATORY_PAGING_CONFIG,
+            pagingSourceFactory = { db.mediaItemDao().getPagedItemsRaw(query) }
+        ).flow
+    }
+
+    fun observeDownloadedPaged(): Flow<PagingData<MediaItemEntity>> {
+        return Pager(
+            config = MANDATORY_PAGING_CONFIG,
+            pagingSourceFactory = { db.mediaItemDao().getDownloadedItemsPaging() }
+        ).flow
+    }
+
+    fun observeFolderItemsPaged(folderId: String): Flow<PagingData<MediaItemEntity>> {
+        return Pager(
+            config = MANDATORY_PAGING_CONFIG,
+            pagingSourceFactory = { db.mediaItemDao().getItemsInFolderPaging(folderId) }
+        ).flow
+    }
+
+    fun observeItem(driveFileId: String): Flow<MediaItemEntity?> =
+        db.mediaItemDao().observeByDriveFileId(driveFileId)
+
+    fun observeSeries(seriesId: String): Flow<SeriesEntity?> =
+        db.seriesDao().observeById(seriesId)
+
+    fun observeLibraryStats(): Flow<LibraryStats> =
+        db.mediaItemDao().observeLibraryStats()
+
+    fun observeAvailableFormats(): Flow<List<String>> =
+        db.mediaItemDao().observeAvailableFormats()
+
+    fun observeRootFolders(): Flow<List<RootFolderEntity>> =
+        db.rootFolderDao().observeAll()
+
+    fun observeChildFolders(parentFolderId: String?): Flow<List<FolderEntity>> {
+        return if (parentFolderId == null) {
+            db.folderDao().observeRootLevelFolders()
+        } else {
+            db.folderDao().observeChildFolders(parentFolderId)
+        }
+    }
+
+    suspend fun getFolderById(folderId: String): FolderEntity? =
+        db.folderDao().getById(folderId)
+
+    suspend fun addRootFolder(driveFolderId: String, name: String, category: MediaCategory) {
+        db.rootFolderDao().upsert(
+            RootFolderEntity(
+                driveFolderId = driveFolderId,
+                name = name,
+                category = category,
+                needsInitialScan = true,
+                lastSyncedAt = 0L
+            )
+        )
+    }
+
+    suspend fun removeRootFolder(driveFolderId: String) {
+        db.mediaItemDao().deleteByRootFolderId(driveFolderId)
+        db.folderDao().deleteByRootFolderId(driveFolderId)
+        db.rootFolderDao().deleteById(driveFolderId)
+    }
+
+    /**
+     * Lists folders directly in the user's Google Drive for the interactive Root Folder Picker.
+     */
+    suspend fun browseDriveFolders(parentId: String): List<DriveFileDto> {
+        val sanitizedParent = parentId.replace("'", "\\'")
+        val query = "'$sanitizedParent' in parents and mimeType = '${DriveApiService.FOLDER_MIME_TYPE}' and trashed = false"
+        val result = mutableListOf<DriveFileDto>()
+        var pageToken: String? = null
+        do {
+            val response = driveApi.listFiles(
+                query = query,
+                pageSize = 200,
+                pageToken = pageToken,
+                fields = "nextPageToken, files(id, name, mimeType, parents)",
+                orderBy = "name"
+            )
+            result.addAll(response.files)
+            pageToken = response.nextPageToken
+        } while (!pageToken.isNullOrBlank() && result.size < 1000)
+        return result
+    }
+
+    // ---- WorkManager Triggers ----
+
+    suspend fun enqueueDriveSync(fullReindex: Boolean = false) {
+        val wifiOnly = settingsRepository.getSnapshot().wifiOnlySyncAndDownloads
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
+            .build()
+
+        val request = OneTimeWorkRequestBuilder<DriveSyncWorker>()
+            .setConstraints(constraints)
+            .setInputData(workDataOf(DriveSyncWorker.KEY_FULL_REINDEX to fullReindex))
+            .build()
+
+        workManager.enqueueUniqueWork(
+            DriveSyncWorker.UNIQUE_WORK_NAME,
+            if (fullReindex) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,
+            request
+        )
+    }
+
+    fun cancelDriveSync() {
+        workManager.cancelUniqueWork(DriveSyncWorker.UNIQUE_WORK_NAME)
+    }
+
+    fun observeDriveSyncWork(): Flow<List<WorkInfo>> =
+        workManager.getWorkInfosForUniqueWorkFlow(DriveSyncWorker.UNIQUE_WORK_NAME)
+
+    suspend fun enqueueMetadataBatch(
+        scopeLabel: String,
+        folderId: String? = null,
+        category: MediaCategory? = null,
+        format: String? = null,
+        downloadedOnly: Boolean = false
+    ) {
+        val wifiOnly = settingsRepository.getSnapshot().wifiOnlySyncAndDownloads
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
+            .build()
+
+        val request = OneTimeWorkRequestBuilder<MetadataBatchWorker>()
+            .setConstraints(constraints)
+            .setInputData(
+                workDataOf(
+                    MetadataBatchWorker.KEY_SCOPE_LABEL to scopeLabel,
+                    MetadataBatchWorker.KEY_FOLDER_ID to folderId,
+                    MetadataBatchWorker.KEY_CATEGORY to category?.name,
+                    MetadataBatchWorker.KEY_FORMAT to format,
+                    MetadataBatchWorker.KEY_DOWNLOADED_ONLY to downloadedOnly
+                )
+            )
+            .build()
+
+        workManager.enqueueUniqueWork(
+            MetadataBatchWorker.UNIQUE_WORK_NAME,
+            ExistingWorkPolicy.REPLACE,
+            request
+        )
+    }
+
+    fun cancelMetadataBatch() {
+        workManager.cancelUniqueWork(MetadataBatchWorker.UNIQUE_WORK_NAME)
+    }
+
+    fun observeMetadataBatchWork(): Flow<List<WorkInfo>> =
+        workManager.getWorkInfosForUniqueWorkFlow(MetadataBatchWorker.UNIQUE_WORK_NAME)
+
+    suspend fun enqueueDownload(driveFileId: String) {
+        val wifiOnly = settingsRepository.getSnapshot().wifiOnlySyncAndDownloads
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
+            .build()
+
+        val request = OneTimeWorkRequestBuilder<DownloadWorker>()
+            .setConstraints(constraints)
+            .addTag(DownloadWorker.TAG_DOWNLOAD)
+            .setInputData(workDataOf(DownloadWorker.KEY_DRIVE_FILE_ID to driveFileId))
+            .build()
+
+        workManager.enqueueUniqueWork(
+            DownloadWorker.uniqueNameFor(driveFileId),
+            ExistingWorkPolicy.KEEP,
+            request
+        )
+    }
+
+    fun cancelDownload(driveFileId: String) {
+        workManager.cancelUniqueWork(DownloadWorker.uniqueNameFor(driveFileId))
+    }
+
+    fun observeDownloadWork(driveFileId: String): Flow<List<WorkInfo>> =
+        workManager.getWorkInfosForUniqueWorkFlow(DownloadWorker.uniqueNameFor(driveFileId))
+
+    fun observeAllActiveDownloads(): Flow<List<WorkInfo>> =
+        workManager.getWorkInfosByTagFlow(DownloadWorker.TAG_DOWNLOAD)
+
+    // ---- On-Demand & Manual Metadata ----
+
+    suspend fun enrichItemOnDemand(item: MediaItemEntity, force: Boolean = false): Boolean =
+        metadataEnricher.enrichSingleItem(item, force)
+
+    suspend fun searchManualMetadata(query: String, category: MediaCategory): List<MetadataCandidate> =
+        metadataEnricher.searchManualCandidates(query, category)
+
+    suspend fun saveManualMetadata(
+        driveFileId: String,
+        title: String,
+        authors: String,
+        synopsis: String,
+        genres: String,
+        publisher: String,
+        publishedYear: Int?,
+        averageRating: Float?,
+        ratingsCount: Int,
+        remoteCoverUrl: String?
+    ) {
+        metadataEnricher.applyManualMetadata(
+            driveFileId = driveFileId,
+            title = title,
+            authors = authors,
+            synopsis = synopsis,
+            genres = genres,
+            publisher = publisher,
+            publishedYear = publishedYear,
+            averageRating = averageRating,
+            ratingsCount = ratingsCount,
+            remoteCoverUrl = remoteCoverUrl
+        )
+    }
+
+    // ---- Local Download Actions ----
+
+    suspend fun deleteLocalCopy(item: MediaItemEntity) {
+        safStorageManager.deleteLocalFile(item.localDocumentUri)
+        db.mediaItemDao().updateDownloadState(
+            driveFileId = item.driveFileId,
+            isDownloaded = false,
+            localDocumentUri = null,
+            downloadedAt = 0L
+        )
+    }
+}
