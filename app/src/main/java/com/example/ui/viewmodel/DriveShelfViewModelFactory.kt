@@ -47,6 +47,7 @@ class DriveShelfViewModelFactory(
                 authManager = container.driveAuthManager,
                 safStorageManager = container.safStorageManager,
                 backupManager = container.sqliteBackupManager,
+                metadataCatalogManager = container.metadataCatalogManager,
                 imageLoader = container.imageLoader,
                 databaseGeneration = container.databaseGeneration
             ) as T

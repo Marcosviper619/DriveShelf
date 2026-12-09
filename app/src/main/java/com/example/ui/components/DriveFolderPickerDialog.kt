@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderShared
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -43,11 +44,13 @@ import androidx.compose.ui.unit.dp
 import com.example.data.remote.drive.DriveFileDto
 import com.example.domain.model.MediaCategory
 import com.example.ui.viewmodel.DriveFolderPickerState
+import com.example.ui.viewmodel.DrivePickerSource
 
 @Composable
 fun DriveFolderPickerDialog(
     state: DriveFolderPickerState,
     onDismiss: () -> Unit,
+    onSelectSource: (DrivePickerSource) -> Unit,
     onNavigateUp: () -> Unit,
     onOpenSubfolder: (DriveFileDto) -> Unit,
     onSelectRoot: (driveFolderId: String, name: String, category: MediaCategory) -> Unit
@@ -56,6 +59,9 @@ fun DriveFolderPickerDialog(
 
     var selectedCategory by remember { mutableStateOf(MediaCategory.LIVROS) }
     val currentNode = state.stack.lastOrNull()
+    val isVirtualRoot = currentNode == null ||
+        currentNode.id == DrivePickerSource.MY_DRIVE.rootId ||
+        currentNode.id == DrivePickerSource.SHARED_WITH_ME.rootId
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -89,6 +95,37 @@ fun DriveFolderPickerDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    DrivePickerSource.entries.forEach { src ->
+                        FilterChip(
+                            selected = state.source == src,
+                            onClick = { onSelectSource(src) },
+                            label = {
+                                Text(
+                                    text = src.displayName,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (src == DrivePickerSource.SHARED_WITH_ME) {
+                                        Icons.Filled.FolderShared
+                                    } else {
+                                        Icons.Filled.Folder
+                                    },
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            modifier = Modifier.testTag("picker_source_${src.name.lowercase()}")
+                        )
+                    }
+                }
+
                 Text(
                     text = "Classificar pasta selecionada como:",
                     style = MaterialTheme.typography.labelLarge
@@ -130,7 +167,11 @@ fun DriveFolderPickerDialog(
                         }
                         state.folders.isEmpty() -> {
                             Text(
-                                text = "Nenhuma subpasta aqui. Você pode adicionar a pasta atual acima.",
+                                text = if (state.source == DrivePickerSource.SHARED_WITH_ME && isVirtualRoot) {
+                                    "Nenhuma pasta compartilhada encontrada nesta conta."
+                                } else {
+                                    "Nenhuma subpasta aqui. Você pode adicionar a pasta atual abaixo."
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier
@@ -155,7 +196,11 @@ fun DriveFolderPickerDialog(
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Filled.Folder,
+                                                imageVector = if (state.source == DrivePickerSource.SHARED_WITH_ME && isVirtualRoot) {
+                                                    Icons.Filled.FolderShared
+                                                } else {
+                                                    Icons.Filled.Folder
+                                                },
                                                 contentDescription = null,
                                                 tint = MaterialTheme.colorScheme.primary,
                                                 modifier = Modifier.size(20.dp)
@@ -188,7 +233,7 @@ fun DriveFolderPickerDialog(
             }
         },
         confirmButton = {
-            if (currentNode != null && currentNode.id != "root") {
+            if (currentNode != null && !isVirtualRoot) {
                 Button(
                     onClick = { onSelectRoot(currentNode.id, currentNode.name, selectedCategory) },
                     modifier = Modifier.testTag("confirm_current_drive_folder_button")

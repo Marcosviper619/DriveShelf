@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.app.Activity
+import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -22,14 +23,22 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.LibraryBooks
 import androidx.compose.material.icons.filled.NewReleases
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Wifi
@@ -41,6 +50,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -62,11 +72,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
+import com.example.data.storage.MetadataCatalogManager
 import com.example.data.update.UpdateConfig
 import com.example.domain.model.AppThemeMode
 import com.example.domain.model.DownloadFolderMode
@@ -85,11 +97,14 @@ fun SettingsScreen(
     updateViewModel: UpdateViewModel,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val stats by viewModel.stats.collectAsStateWithLifecycle()
     val rootFolders by viewModel.rootFolders.collectAsStateWithLifecycle()
+    val autoBatchState by viewModel.autoBatchState.collectAsStateWithLifecycle()
     val coverCacheBytes by viewModel.coverCacheBytes.collectAsStateWithLifecycle()
     val pendingConsent by viewModel.pendingConsentIntentSender.collectAsStateWithLifecycle()
+    val pendingShareCatalogUri by viewModel.pendingShareCatalogUri.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
     val pickerState by foldersViewModel.pickerState.collectAsStateWithLifecycle()
@@ -102,6 +117,9 @@ fun SettingsScreen(
     var comicVineKey by remember(settings.comicVineApiKey) { mutableStateOf(settings.comicVineApiKey) }
     var rateLimitSlider by remember(settings.metadataRateLimitMs) {
         mutableFloatStateOf(settings.metadataRateLimitMs / 1000f)
+    }
+    var dailyLimitSlider by remember(settings.bookBatchDailyLimit) {
+        mutableFloatStateOf(settings.bookBatchDailyLimit.toFloat().coerceIn(200f, 900f))
     }
 
     // Play Services Identity.getAuthorizationClient() consent launcher
@@ -133,10 +151,39 @@ fun SettingsScreen(
         viewModel.restoreBackupZip(uri)
     }
 
+    val exportMetadataCatalogLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/gzip")
+    ) { uri ->
+        viewModel.exportMetadataCatalogToUri(uri)
+    }
+
+    val importMetadataCatalogLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        viewModel.importMetadataCatalogFromUri(uri)
+    }
+
     LaunchedEffect(pendingConsent) {
         pendingConsent?.let { sender ->
             viewModel.consumeConsentIntentSender()
             oauthConsentLauncher.launch(IntentSenderRequest.Builder(sender).build())
+        }
+    }
+
+    LaunchedEffect(pendingShareCatalogUri) {
+        pendingShareCatalogUri?.let { uri ->
+            viewModel.consumeShareCatalogUri()
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "application/gzip"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, MetadataCatalogManager.CATALOG_FILE_NAME_GZ)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            runCatching {
+                context.startActivity(
+                    Intent.createChooser(shareIntent, "Salvar ou compartilhar ${MetadataCatalogManager.CATALOG_FILE_NAME_GZ}")
+                )
+            }
         }
     }
 
@@ -525,6 +572,342 @@ fun SettingsScreen(
                             steps = 4
                         )
                     }
+
+                    HorizontalDivider()
+
+                    // Enriquecimento Automático em Lote (Livros + Séries de Quadrinhos)
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = cs.surfaceContainerHigh,
+                        border = BorderStroke(0.5.dp, cs.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_auto_batch_card")
+                    ) {
+                        val dailyLimitInt = dailyLimitSlider.toInt().coerceIn(200, 900)
+                        val dailyProgress = (autoBatchState.booksProcessedToday.toFloat() /
+                            autoBatchState.bookDailyLimit.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.AutoStories,
+                                    contentDescription = null,
+                                    tint = cs.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Enriquecimento Automático em Lote",
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                            }
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Preenchimento diário automático de livros",
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                    Text(
+                                        text = "Executa 1x/dia respeitando Wi-Fi e cota segura",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = cs.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = autoBatchState.autoDailyBookEnabled,
+                                    onCheckedChange = viewModel::setAutoDailyBookEnrichment,
+                                    modifier = Modifier.testTag("settings_auto_daily_books_switch")
+                                )
+                            }
+
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Livros hoje: ${autoBatchState.booksProcessedToday} / ${autoBatchState.bookDailyLimit}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = cs.onSurface,
+                                        modifier = Modifier.testTag("settings_book_batch_progress_label")
+                                    )
+                                    Text(
+                                        text = "${(dailyProgress * 100).toInt()}%",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = cs.primary
+                                    )
+                                }
+                                LinearProgressIndicator(
+                                    progress = { dailyProgress },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("settings_book_batch_progress_bar")
+                                )
+                                Text(
+                                    text = "Livros categorizados: ${autoBatchState.categorizedBooksCount} / ${autoBatchState.totalBooksCount}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSurfaceVariant,
+                                    modifier = Modifier.testTag("settings_books_categorized_label")
+                                )
+                                Text(
+                                    text = "Séries de HQs enriquecidas: ${autoBatchState.enrichedComicSeriesCount} / ${autoBatchState.totalComicSeriesCount}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSurfaceVariant,
+                                    modifier = Modifier.testTag("settings_comic_series_enriched_label")
+                                )
+                            }
+
+                            Column {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Limite diário de livros (200–900)",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = cs.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = "$dailyLimitInt / dia",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = cs.primary
+                                    )
+                                }
+                                Slider(
+                                    value = dailyLimitSlider,
+                                    onValueChange = { dailyLimitSlider = it },
+                                    onValueChangeFinished = {
+                                        viewModel.setBookBatchDailyLimit(dailyLimitSlider.toInt())
+                                    },
+                                    valueRange = 200f..900f,
+                                    steps = 13,
+                                    modifier = Modifier.testTag("settings_book_batch_limit_slider")
+                                )
+                            }
+
+                            autoBatchState.bookStatusNote?.let { note ->
+                                Text(
+                                    text = note,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.primary
+                                )
+                            }
+
+                            if (autoBatchState.isBookRunning) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    FilledTonalButton(
+                                        onClick = viewModel::togglePauseBookBatch,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("settings_pause_book_batch_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (autoBatchState.isBookPaused) {
+                                                Icons.Filled.PlayArrow
+                                            } else {
+                                                Icons.Filled.Pause
+                                            },
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(if (autoBatchState.isBookPaused) "Retomar livros" else "Pausar livros")
+                                    }
+                                    OutlinedButton(
+                                        onClick = viewModel::cancelBookBatch,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("settings_cancel_book_batch_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Close,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Cancelar")
+                                    }
+                                }
+                            } else {
+                                FilledTonalButton(
+                                    onClick = viewModel::startBookBatchNow,
+                                    enabled = autoBatchState.pendingBooksCount > 0 &&
+                                        autoBatchState.booksProcessedToday < autoBatchState.bookDailyLimit,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("settings_start_book_batch_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.AutoStories,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Enriquecer livros agora")
+                                }
+                            }
+
+                            autoBatchState.comicStatusNote?.let { note ->
+                                Text(
+                                    text = note,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.tertiary
+                                )
+                            }
+
+                            if (autoBatchState.isComicRunning) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    FilledTonalButton(
+                                        onClick = viewModel::togglePauseComicBatch,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("settings_pause_comic_batch_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (autoBatchState.isComicPaused) {
+                                                Icons.Filled.PlayArrow
+                                            } else {
+                                                Icons.Filled.Pause
+                                            },
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(if (autoBatchState.isComicPaused) "Retomar HQs" else "Pausar HQs")
+                                    }
+                                    OutlinedButton(
+                                        onClick = viewModel::cancelComicBatch,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("settings_cancel_comic_batch_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Close,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Cancelar")
+                                    }
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = viewModel::startComicSeriesBatchNow,
+                                    enabled = autoBatchState.pendingComicSeriesCount > 0,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("settings_start_comic_batch_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.LibraryBooks,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Enriquecer séries de quadrinhos")
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider()
+
+                    // Compartilhamento e Sincronização de Metadados (driveshelf_metadata.json.gz)
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = cs.surfaceContainerHigh,
+                        border = BorderStroke(0.5.dp, cs.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_metadata_catalog_share_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Compartilhar Metadados entre Contas (.json.gz)",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = "Exporte driveshelf_metadata.json.gz para a pasta _DriveShelf_Capas no Drive. Contas convidadas importam automaticamente sinopses, gêneros, séries e capas durante o sync sem sobrescrever downloads locais.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        exportMetadataCatalogLauncher.launch(MetadataCatalogManager.CATALOG_FILE_NAME_GZ)
+                                    },
+                                    enabled = !isBusy,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("settings_export_metadata_catalog_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.CloudUpload,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Exportar catálogo de metadados")
+                                }
+                                OutlinedButton(
+                                    onClick = viewModel::shareMetadataCatalog,
+                                    enabled = !isBusy,
+                                    modifier = Modifier.testTag("settings_share_metadata_catalog_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Share,
+                                        contentDescription = "Compartilhar driveshelf_metadata.json.gz",
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    importMetadataCatalogLauncher.launch(
+                                        arrayOf("application/gzip", "application/json", "application/octet-stream", "*/*")
+                                    )
+                                },
+                                enabled = !isBusy,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings_import_metadata_catalog_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.CloudDownload,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Importar catálogo local")
+                            }
+                        }
+                    }
                 }
 
                 // 6. Statistics & Cover Cache
@@ -664,6 +1047,7 @@ fun SettingsScreen(
     DriveFolderPickerDialog(
         state = pickerState,
         onDismiss = foldersViewModel::closeDriveFolderPicker,
+        onSelectSource = foldersViewModel::selectDrivePickerSource,
         onNavigateUp = foldersViewModel::navigateDrivePickerUp,
         onOpenSubfolder = foldersViewModel::openDrivePickerSubfolder,
         onSelectRoot = foldersViewModel::addRootFolder

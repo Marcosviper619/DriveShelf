@@ -16,6 +16,7 @@ import com.example.domain.model.UserProfile
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import java.time.LocalDate
 
 private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "driveshelf_prefs"
@@ -32,6 +33,12 @@ data class AppSettings(
     val comicVineApiKey: String = "",
     val metadataRateLimitMs: Long = 1050L,
     val metadataBatchPaused: Boolean = false,
+    val bookBatchPaused: Boolean = false,
+    val comicBatchPaused: Boolean = false,
+    val autoDailyBookEnrichment: Boolean = false,
+    val bookBatchDailyLimit: Int = 800,
+    val bookBatchProcessedToday: Int = 0,
+    val lastMetadataCatalogImportMs: Long = 0L,
     val driveStartPageToken: String? = null,
     val lastSyncTimestamp: Long = 0L,
     val userProfile: UserProfile = UserProfile(),
@@ -54,6 +61,13 @@ class SettingsRepository(private val context: Context) {
         val COMIC_VINE_API_KEY = stringPreferencesKey("comic_vine_api_key")
         val METADATA_RATE_LIMIT_MS = longPreferencesKey("metadata_rate_limit_ms")
         val METADATA_BATCH_PAUSED = booleanPreferencesKey("metadata_batch_paused")
+        val BOOK_BATCH_PAUSED = booleanPreferencesKey("book_batch_paused")
+        val COMIC_BATCH_PAUSED = booleanPreferencesKey("comic_batch_paused")
+        val AUTO_DAILY_BOOK_ENRICHMENT = booleanPreferencesKey("auto_daily_book_enrichment")
+        val BOOK_BATCH_DAILY_LIMIT = intPreferencesKey("book_batch_daily_limit")
+        val BOOK_BATCH_PROCESSED_TODAY = intPreferencesKey("book_batch_processed_today")
+        val BOOK_BATCH_LAST_DATE = stringPreferencesKey("book_batch_last_date")
+        val LAST_METADATA_CATALOG_IMPORT_MS = longPreferencesKey("last_metadata_catalog_import_ms")
         val DRIVE_START_PAGE_TOKEN = stringPreferencesKey("drive_start_page_token")
         val LAST_SYNC_TIMESTAMP = longPreferencesKey("last_sync_timestamp")
         val USER_CONNECTED = booleanPreferencesKey("user_connected")
@@ -67,6 +81,13 @@ class SettingsRepository(private val context: Context) {
     }
 
     val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
+        val todayIso = LocalDate.now().toString()
+        val storedDate = prefs[Keys.BOOK_BATCH_LAST_DATE]
+        val processedToday = if (storedDate == todayIso) {
+            (prefs[Keys.BOOK_BATCH_PROCESSED_TODAY] ?: 0).coerceAtLeast(0)
+        } else {
+            0
+        }
         AppSettings(
             themeMode = prefs[Keys.THEME_MODE]?.let { runCatching { AppThemeMode.valueOf(it) }.getOrNull() }
                 ?: AppThemeMode.DARK,
@@ -81,6 +102,12 @@ class SettingsRepository(private val context: Context) {
             comicVineApiKey = prefs[Keys.COMIC_VINE_API_KEY] ?: "",
             metadataRateLimitMs = (prefs[Keys.METADATA_RATE_LIMIT_MS] ?: 1050L).coerceIn(300L, 10000L),
             metadataBatchPaused = prefs[Keys.METADATA_BATCH_PAUSED] ?: false,
+            bookBatchPaused = prefs[Keys.BOOK_BATCH_PAUSED] ?: false,
+            comicBatchPaused = prefs[Keys.COMIC_BATCH_PAUSED] ?: false,
+            autoDailyBookEnrichment = prefs[Keys.AUTO_DAILY_BOOK_ENRICHMENT] ?: false,
+            bookBatchDailyLimit = (prefs[Keys.BOOK_BATCH_DAILY_LIMIT] ?: 800).coerceIn(200, 900),
+            bookBatchProcessedToday = processedToday,
+            lastMetadataCatalogImportMs = prefs[Keys.LAST_METADATA_CATALOG_IMPORT_MS] ?: 0L,
             driveStartPageToken = prefs[Keys.DRIVE_START_PAGE_TOKEN],
             lastSyncTimestamp = prefs[Keys.LAST_SYNC_TIMESTAMP] ?: 0L,
             userProfile = UserProfile(
@@ -141,6 +168,46 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setMetadataBatchPaused(paused: Boolean) {
         context.settingsDataStore.edit { it[Keys.METADATA_BATCH_PAUSED] = paused }
+    }
+
+    suspend fun setBookBatchPaused(paused: Boolean) {
+        context.settingsDataStore.edit { it[Keys.BOOK_BATCH_PAUSED] = paused }
+    }
+
+    suspend fun setComicBatchPaused(paused: Boolean) {
+        context.settingsDataStore.edit { it[Keys.COMIC_BATCH_PAUSED] = paused }
+    }
+
+    suspend fun setAutoDailyBookEnrichment(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.AUTO_DAILY_BOOK_ENRICHMENT] = enabled }
+    }
+
+    suspend fun setBookBatchDailyLimit(limit: Int) {
+        context.settingsDataStore.edit {
+            it[Keys.BOOK_BATCH_DAILY_LIMIT] = limit.coerceIn(200, 900)
+        }
+    }
+
+    suspend fun setLastMetadataCatalogImportMs(timestampMs: Long) {
+        context.settingsDataStore.edit {
+            it[Keys.LAST_METADATA_CATALOG_IMPORT_MS] = timestampMs
+        }
+    }
+
+    suspend fun incrementBookBatchProcessedToday(): Int {
+        var updatedCount = 1
+        val todayIso = LocalDate.now().toString()
+        context.settingsDataStore.edit { prefs ->
+            val current = if (prefs[Keys.BOOK_BATCH_LAST_DATE] == todayIso) {
+                (prefs[Keys.BOOK_BATCH_PROCESSED_TODAY] ?: 0).coerceAtLeast(0)
+            } else {
+                0
+            }
+            updatedCount = current + 1
+            prefs[Keys.BOOK_BATCH_LAST_DATE] = todayIso
+            prefs[Keys.BOOK_BATCH_PROCESSED_TODAY] = updatedCount
+        }
+        return updatedCount
     }
 
     suspend fun setDriveStartPageToken(token: String?) {

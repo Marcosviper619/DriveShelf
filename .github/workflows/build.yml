@@ -155,7 +155,30 @@ jobs:
               *[f"- {item}" for item in highlights],
           ]
           Path("release_notes.md").write_text("\n".join(notes_lines) + "\n", encoding="utf-8")
-          print("Generated version.json / app/src/main/assets/whats_new.json:")
+
+          try:
+              recent_commits = subprocess.check_output(
+                  ["git", "log", "-n", "5", "--oneline"],
+                  text=True,
+              ).strip().splitlines()
+          except subprocess.CalledProcessError:
+              recent_commits = ["(sem histórico git disponível)"]
+
+          kt_files = sorted(
+              str(p.as_posix()) for p in Path("app/src/main").rglob("*.kt")
+          )
+          snapshot_lines = [
+              f"DriveShelf Snapshot — v{version_name} (versionCode={run_number}, {published_at})",
+              "",
+              "=== Últimos 5 commits ===",
+              *recent_commits,
+              "",
+              f"=== Arquivos Kotlin em app/src/main ({len(kt_files)}) ===",
+              *kt_files,
+          ]
+          Path("PROJECT_SNAPSHOT.txt").write_text("\n".join(snapshot_lines) + "\n", encoding="utf-8")
+
+          print("Generated version.json / app/src/main/assets/whats_new.json / PROJECT_SNAPSHOT.txt:")
           print(json_text)
           PY
 
@@ -209,13 +232,14 @@ jobs:
           cp "$APK_SOURCE" DriveShelf.apk
           ls -lh DriveShelf.apk version.json
 
-      - name: Upload Debug APK & version.json workflow artifacts
+      - name: Upload Debug APK, version.json & PROJECT_SNAPSHOT.txt workflow artifacts
         uses: actions/upload-artifact@v4
         with:
           name: driveshelf-v1.0.${{ github.run_number }}
           path: |
             DriveShelf.apk
             version.json
+            PROJECT_SNAPSHOT.txt
           if-no-files-found: error
           retention-days: 30
 

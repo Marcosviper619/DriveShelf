@@ -5,14 +5,18 @@ import androidx.paging.Pager
 import androidx.paging.PagingConfig
 import androidx.paging.PagingData
 import androidx.work.Constraints
+import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.example.data.local.DriveShelfDatabase
 import com.example.data.local.SettingsRepository
+import com.example.data.local.dao.BatchEnrichmentStats
+import com.example.data.local.dao.FolderSummary
 import com.example.data.local.dao.GroupedSeriesSummary
 import com.example.data.local.dao.MediaItemDao
 import com.example.data.local.entity.FolderEntity
@@ -27,10 +31,13 @@ import com.example.domain.model.LibraryFilterState
 import com.example.domain.model.LibraryStats
 import com.example.domain.model.MediaCategory
 import com.example.domain.model.MetadataCandidate
+import com.example.workers.BookBatchEnrichmentWorker
+import com.example.workers.ComicSeriesBatchEnrichmentWorker
 import com.example.workers.DownloadWorker
 import com.example.workers.DriveSyncWorker
 import com.example.workers.MetadataBatchWorker
 import kotlinx.coroutines.flow.Flow
+import java.util.concurrent.TimeUnit
 
 class LibraryRepository(
     private val context: Context,
@@ -67,10 +74,20 @@ class LibraryRepository(
         ).flow
     }
 
-    fun observeFolderItemsPaged(folderId: String): Flow<PagingData<MediaItemEntity>> {
+    fun observeFolderItemsPaged(
+        folderId: String,
+        searchQuery: String = ""
+    ): Flow<PagingData<MediaItemEntity>> {
+        val cleaned = searchQuery.trim()
         return Pager(
             config = MANDATORY_PAGING_CONFIG,
-            pagingSourceFactory = { db.mediaItemDao().getItemsInFolderPaging(folderId) }
+            pagingSourceFactory = {
+                if (cleaned.isEmpty()) {
+                    db.mediaItemDao().getItemsInFolderPaging(folderId)
+                } else {
+                    db.mediaItemDao().getItemsInFolderFilteredPaging(folderId, cleaned)
+                }
+            }
         ).flow
     }
 
@@ -93,6 +110,12 @@ class LibraryRepository(
     fun observeLibraryStats(): Flow<LibraryStats> =
         db.mediaItemDao().observeLibraryStats()
 
+    fun observePendingBooksCount(): Flow<Int> =
+        db.mediaItemDao().observePendingBooksCount()
+
+    fun observeBatchEnrichmentStats(): Flow<BatchEnrichmentStats> =
+        db.mediaItemDao().observeBatchEnrichmentStats()
+
     fun observeAvailableFormats(): Flow<List<String>> =
         db.mediaItemDao().observeAvailableFormats()
 
@@ -107,6 +130,14 @@ class LibraryRepository(
             db.folderDao().observeRootLevelFolders()
         } else {
             db.folderDao().observeChildFolders(parentFolderId)
+        }
+    }
+
+    fun observeFolderSummaries(parentFolderId: String?): Flow<List<FolderSummary>> {
+        return if (parentFolderId == null) {
+            db.folderDao().observeRootFolderSummaries()
+        } else {
+            db.folderDao().observeChildFolderSummaries(parentFolderId)
         }
     }
 
@@ -132,11 +163,19 @@ class LibraryRepository(
     }
 
     /**
-     * Lists folders directly in the user's Google Drive for the interactive Root Folder Picker.
+     * Lists folders directly in the user's Google Drive (My Drive or Shared with me)
+     * for the interactive Root Folder Picker.
      */
-    suspend fun browseDriveFolders(parentId: String): List<DriveFileDto> {
-        val sanitizedParent = parentId.replace("'", "\\'")
-        val query = "'$sanitizedParent' in parents and mimeType = '${DriveApiService.FOLDER_MIME_TYPE}' and trashed = false"
+    suspend fun browseDriveFolders(
+        parentId: String,
+        sharedWithMeRoot: Boolean = false
+    ): List<DriveFileDto> {
+        val query = if (sharedWithMeRoot) {
+            "sharedWithMe = true and mimeType = '${DriveApiService.FOLDER_MIME_TYPE}' and trashed = false"
+        } else {
+            val sanitizedParent = parentId.replace("'", "\\'")
+            "'$sanitizedParent' in parents and mimeType = '${DriveApiService.FOLDER_MIME_TYPE}' and trashed = false"
+        }
         val result = mutableListOf<DriveFileDto>()
         var pageToken: String? = null
         do {
@@ -186,7 +225,8 @@ class LibraryRepository(
         seriesGroupName: String? = null,
         category: MediaCategory? = null,
         format: String? = null,
-        downloadedOnly: Boolean = false
+        downloadedOnly: Boolean = false,
+        enforceDailyBookLimit: Boolean = false
     ) {
         val wifiOnly = settingsRepository.getSnapshot().wifiOnlySyncAndDownloads
         val constraints = Constraints.Builder()
@@ -202,7 +242,8 @@ class LibraryRepository(
                     MetadataBatchWorker.KEY_SERIES_GROUP_NAME to seriesGroupName,
                     MetadataBatchWorker.KEY_CATEGORY to category?.name,
                     MetadataBatchWorker.KEY_FORMAT to format,
-                    MetadataBatchWorker.KEY_DOWNLOADED_ONLY to downloadedOnly
+                    MetadataBatchWorker.KEY_DOWNLOADED_ONLY to downloadedOnly,
+                    MetadataBatchWorker.KEY_ENFORCE_DAILY_BOOK_LIMIT to enforceDailyBookLimit
                 )
             )
             .build()
@@ -220,6 +261,82 @@ class LibraryRepository(
 
     fun observeMetadataBatchWork(): Flow<List<WorkInfo>> =
         workManager.getWorkInfosForUniqueWorkFlow(MetadataBatchWorker.UNIQUE_WORK_NAME)
+
+    suspend fun enqueueBookBatchEnrichmentNow() {
+        val wifiOnly = settingsRepository.getSnapshot().wifiOnlySyncAndDownloads
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
+            .build()
+
+        val request = OneTimeWorkRequestBuilder<BookBatchEnrichmentWorker>()
+            .setConstraints(constraints)
+            .addTag(BookBatchEnrichmentWorker.TAG_BOOK_BATCH)
+            .build()
+
+        workManager.enqueueUniqueWork(
+            BookBatchEnrichmentWorker.UNIQUE_WORK_NAME,
+            ExistingWorkPolicy.REPLACE,
+            request
+        )
+    }
+
+    suspend fun setDailyAutoBookEnrichment(enabled: Boolean) {
+        settingsRepository.setAutoDailyBookEnrichment(enabled)
+        if (enabled) {
+            val wifiOnly = settingsRepository.getSnapshot().wifiOnlySyncAndDownloads
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
+                .build()
+
+            val periodicRequest = PeriodicWorkRequestBuilder<BookBatchEnrichmentWorker>(24L, TimeUnit.HOURS)
+                .setConstraints(constraints)
+                .addTag(BookBatchEnrichmentWorker.TAG_BOOK_BATCH)
+                .build()
+
+            workManager.enqueueUniquePeriodicWork(
+                BookBatchEnrichmentWorker.PERIODIC_WORK_NAME,
+                ExistingPeriodicWorkPolicy.UPDATE,
+                periodicRequest
+            )
+        } else {
+            workManager.cancelUniqueWork(BookBatchEnrichmentWorker.PERIODIC_WORK_NAME)
+            workManager.cancelUniqueWork(BookBatchEnrichmentWorker.NEXT_DAY_WORK_NAME)
+        }
+    }
+
+    fun cancelBookBatchEnrichment() {
+        workManager.cancelUniqueWork(BookBatchEnrichmentWorker.UNIQUE_WORK_NAME)
+        workManager.cancelUniqueWork(BookBatchEnrichmentWorker.NEXT_DAY_WORK_NAME)
+    }
+
+    fun observeBookBatchWork(): Flow<List<WorkInfo>> =
+        workManager.getWorkInfosByTagFlow(BookBatchEnrichmentWorker.TAG_BOOK_BATCH)
+
+    suspend fun enqueueComicSeriesBatchEnrichmentNow() {
+        val wifiOnly = settingsRepository.getSnapshot().wifiOnlySyncAndDownloads
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
+            .build()
+
+        val request = OneTimeWorkRequestBuilder<ComicSeriesBatchEnrichmentWorker>()
+            .setConstraints(constraints)
+            .addTag(ComicSeriesBatchEnrichmentWorker.TAG_COMIC_BATCH)
+            .build()
+
+        workManager.enqueueUniqueWork(
+            ComicSeriesBatchEnrichmentWorker.UNIQUE_WORK_NAME,
+            ExistingWorkPolicy.REPLACE,
+            request
+        )
+    }
+
+    fun cancelComicSeriesBatchEnrichment() {
+        workManager.cancelUniqueWork(ComicSeriesBatchEnrichmentWorker.UNIQUE_WORK_NAME)
+        workManager.cancelUniqueWork(ComicSeriesBatchEnrichmentWorker.NEXT_HOUR_WORK_NAME)
+    }
+
+    fun observeComicSeriesBatchWork(): Flow<List<WorkInfo>> =
+        workManager.getWorkInfosByTagFlow(ComicSeriesBatchEnrichmentWorker.TAG_COMIC_BATCH)
 
     suspend fun enqueueDownload(driveFileId: String) {
         val wifiOnly = settingsRepository.getSnapshot().wifiOnlySyncAndDownloads

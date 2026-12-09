@@ -4,27 +4,36 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.paging.PagingData
 import androidx.paging.cachedIn
+import com.example.data.local.dao.FolderSummary
 import com.example.data.local.dao.GroupedSeriesSummary
-import com.example.data.local.entity.FolderEntity
 import com.example.data.local.entity.MediaItemEntity
 import com.example.data.local.entity.RootFolderEntity
 import com.example.data.metadata.ViewportPrefetchManager
 import com.example.data.remote.drive.DriveFileDto
 import com.example.data.repository.LibraryRepository
 import com.example.domain.model.FoldersViewMode
+import com.example.domain.model.LibraryViewMode
 import com.example.domain.model.MediaCategory
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+
+enum class DrivePickerSource(val displayName: String, val rootId: String) {
+    MY_DRIVE("Meu Drive", "root"),
+    SHARED_WITH_ME("Compartilhados comigo", "sharedWithMe")
+}
 
 data class DrivePickerNode(
     val id: String,
@@ -33,13 +42,16 @@ data class DrivePickerNode(
 
 data class DriveFolderPickerState(
     val isVisible: Boolean = false,
-    val stack: List<DrivePickerNode> = listOf(DrivePickerNode("root", "Meu Drive")),
+    val source: DrivePickerSource = DrivePickerSource.MY_DRIVE,
+    val stack: List<DrivePickerNode> = listOf(
+        DrivePickerNode(DrivePickerSource.MY_DRIVE.rootId, DrivePickerSource.MY_DRIVE.displayName)
+    ),
     val folders: List<DriveFileDto> = emptyList(),
     val isLoading: Boolean = false,
     val errorMessage: String? = null
 )
 
-@OptIn(ExperimentalCoroutinesApi::class)
+@OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class FoldersViewModel(
     private val repository: LibraryRepository,
     private val viewportPrefetchManager: ViewportPrefetchManager,
@@ -55,10 +67,16 @@ class FoldersViewModel(
     private val _selectedSeriesGroup = MutableStateFlow<String?>(null)
     val selectedSeriesGroup: StateFlow<String?> = _selectedSeriesGroup.asStateFlow()
 
-    private val _breadcrumbs = MutableStateFlow<List<FolderEntity>>(emptyList())
-    val breadcrumbs: StateFlow<List<FolderEntity>> = _breadcrumbs.asStateFlow()
+    private val _breadcrumbs = MutableStateFlow<List<FolderSummary>>(emptyList())
+    val breadcrumbs: StateFlow<List<FolderSummary>> = _breadcrumbs.asStateFlow()
 
-    val currentFolder: StateFlow<FolderEntity?> = _breadcrumbs
+    private val _folderSearchQuery = MutableStateFlow("")
+    val folderSearchQuery: StateFlow<String> = _folderSearchQuery.asStateFlow()
+
+    private val _folderFilesViewMode = MutableStateFlow(LibraryViewMode.GRID_3)
+    val folderFilesViewMode: StateFlow<LibraryViewMode> = _folderFilesViewMode.asStateFlow()
+
+    val currentFolder: StateFlow<FolderSummary?> = _breadcrumbs
         .combine(databaseGeneration) { list, _ -> list.lastOrNull() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
@@ -66,22 +84,39 @@ class FoldersViewModel(
         .flatMapLatest { repository.observeRootFolders() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val childFolders: StateFlow<List<FolderEntity>> = combine(
+    private val rawChildFolders: Flow<List<FolderSummary>> = combine(
         _breadcrumbs,
         databaseGeneration
     ) { stack, _ -> stack.lastOrNull()?.folderId }
-        .flatMapLatest { parentId -> repository.observeChildFolders(parentId) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .flatMapLatest { parentId -> repository.observeFolderSummaries(parentId) }
+
+    val childFolders: StateFlow<List<FolderSummary>> = combine(
+        rawChildFolders,
+        _folderSearchQuery,
+        _breadcrumbs
+    ) { folders, query, stack ->
+        val trimmed = query.trim()
+        if (stack.isEmpty() || trimmed.isEmpty()) {
+            folders
+        } else {
+            folders.filter { it.name.contains(trimmed, ignoreCase = true) }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val debouncedFolderSearch: Flow<String> = _folderSearchQuery
+        .debounce(200L)
+        .distinctUntilChanged()
 
     val currentFolderItems: Flow<PagingData<MediaItemEntity>> = combine(
         _breadcrumbs,
+        debouncedFolderSearch,
         databaseGeneration
-    ) { stack, _ -> stack.lastOrNull()?.folderId }
-        .flatMapLatest { folderId ->
-            if (folderId == null) flowOf(PagingData.empty())
-            else repository.observeFolderItemsPaged(folderId)
-        }
-        .cachedIn(viewModelScope)
+    ) { stack, query, _ ->
+        stack.lastOrNull()?.folderId to query
+    }.flatMapLatest { (folderId, query) ->
+        if (folderId == null) flowOf(PagingData.empty())
+        else repository.observeFolderItemsPaged(folderId = folderId, searchQuery = query)
+    }.cachedIn(viewModelScope)
 
     val groupedSeries: StateFlow<List<GroupedSeriesSummary>> = combine(
         _seriesCategoryFilter,
@@ -113,6 +148,14 @@ class FoldersViewModel(
         }
     }
 
+    fun setFolderSearchQuery(query: String) {
+        _folderSearchQuery.value = query
+    }
+
+    fun setFolderFilesViewMode(mode: LibraryViewMode) {
+        _folderFilesViewMode.value = mode
+    }
+
     fun selectSeriesCategoryFilter(category: MediaCategory?) {
         _seriesCategoryFilter.value = category
     }
@@ -129,11 +172,13 @@ class FoldersViewModel(
         viewportPrefetchManager.enqueueVisibleItems(visibleItems)
     }
 
-    fun openFolder(folder: FolderEntity) {
+    fun openFolder(folder: FolderSummary) {
+        _folderSearchQuery.value = ""
         _breadcrumbs.update { it + folder }
     }
 
     fun navigateToBreadcrumbIndex(index: Int) {
+        _folderSearchQuery.value = ""
         if (index < 0) {
             _breadcrumbs.value = emptyList()
         } else {
@@ -148,6 +193,7 @@ class FoldersViewModel(
         }
         val current = _breadcrumbs.value
         if (current.isEmpty()) return false
+        _folderSearchQuery.value = ""
         _breadcrumbs.value = current.dropLast(1)
         return true
     }
@@ -178,12 +224,30 @@ class FoldersViewModel(
     // ---- Interactive Google Drive Root Folder Picker ----
 
     fun openDriveFolderPicker() {
+        val defaultSource = DrivePickerSource.MY_DRIVE
         _pickerState.value = DriveFolderPickerState(
             isVisible = true,
-            stack = listOf(DrivePickerNode("root", "Meu Drive")),
+            source = defaultSource,
+            stack = listOf(DrivePickerNode(defaultSource.rootId, defaultSource.displayName)),
             isLoading = true
         )
-        loadDriveFoldersFor("root")
+        loadDriveFoldersFor(parentId = defaultSource.rootId, isSharedWithMeRoot = false)
+    }
+
+    fun selectDrivePickerSource(source: DrivePickerSource) {
+        _pickerState.update {
+            it.copy(
+                source = source,
+                stack = listOf(DrivePickerNode(source.rootId, source.displayName)),
+                folders = emptyList(),
+                isLoading = true,
+                errorMessage = null
+            )
+        }
+        loadDriveFoldersFor(
+            parentId = source.rootId,
+            isSharedWithMeRoot = source == DrivePickerSource.SHARED_WITH_ME
+        )
     }
 
     fun closeDriveFolderPicker() {
@@ -198,17 +262,21 @@ class FoldersViewModel(
                 errorMessage = null
             )
         }
-        loadDriveFoldersFor(dto.id)
+        loadDriveFoldersFor(parentId = dto.id, isSharedWithMeRoot = false)
     }
 
     fun navigateDrivePickerUp() {
         val currentStack = _pickerState.value.stack
         if (currentStack.size <= 1) return
         val nextStack = currentStack.dropLast(1)
+        val targetNode = nextStack.last()
         _pickerState.update {
             it.copy(stack = nextStack, isLoading = true, errorMessage = null)
         }
-        loadDriveFoldersFor(nextStack.last().id)
+        loadDriveFoldersFor(
+            parentId = targetNode.id,
+            isSharedWithMeRoot = targetNode.id == DrivePickerSource.SHARED_WITH_ME.rootId
+        )
     }
 
     fun addRootFolder(driveFolderId: String, name: String, category: MediaCategory) {
@@ -223,6 +291,7 @@ class FoldersViewModel(
         viewModelScope.launch {
             repository.removeRootFolder(driveFolderId)
             _breadcrumbs.value = emptyList()
+            _folderSearchQuery.value = ""
             _message.value = "Pasta raiz removida do catálogo local."
         }
     }
@@ -231,10 +300,13 @@ class FoldersViewModel(
         _message.value = null
     }
 
-    private fun loadDriveFoldersFor(parentId: String) {
+    private fun loadDriveFoldersFor(parentId: String, isSharedWithMeRoot: Boolean = false) {
         viewModelScope.launch {
             try {
-                val folders = repository.browseDriveFolders(parentId)
+                val folders = repository.browseDriveFolders(
+                    parentId = parentId,
+                    sharedWithMeRoot = isSharedWithMeRoot
+                )
                 _pickerState.update {
                     it.copy(folders = folders, isLoading = false, errorMessage = null)
                 }

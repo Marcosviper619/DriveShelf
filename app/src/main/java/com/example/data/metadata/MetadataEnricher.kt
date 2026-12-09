@@ -27,6 +27,8 @@ import kotlinx.coroutines.sync.withLock
 import retrofit2.HttpException
 import java.text.Normalizer
 
+class RateLimitExceededException(message: String) : Exception(message)
+
 /**
  * High-speed, anti-blocking metadata engine:
  * - Embedded BuildConfig API keys with optional manual override in Settings DataStore.
@@ -76,16 +78,21 @@ class MetadataEnricher(
     private suspend fun <T> executeApiCall(
         respectRateLimit: Boolean,
         isComicVine: Boolean = false,
+        abortOnRateLimit: Boolean = false,
+        minIntervalOverrideMs: Long? = null,
         block: suspend () -> T
     ): T {
-        val minIntervalMs = settingsRepository.getSnapshot().metadataRateLimitMs
+        val configuredMs = settingsRepository.getSnapshot().metadataRateLimitMs
+        val minIntervalMs = if (minIntervalOverrideMs != null) {
+            maxOf(configuredMs, minIntervalOverrideMs)
+        } else {
+            configuredMs
+        }
         var attempt = 0
         var backoffMs = 1500L
 
         while (true) {
             if (isComicVine) {
-                // Sequential Comic Vine spacing protects API quota even on rapid opens,
-                // while first lookup after >minIntervalMs executes immediately with 0 wait.
                 comicVineRateLimitMutex.withLock {
                     val now = System.currentTimeMillis()
                     val elapsed = now - lastComicVineRequestAtMs
@@ -110,7 +117,19 @@ class MetadataEnricher(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: HttpException) {
-                if (e.code() == 429 && attempt < 2) {
+                val code = e.code()
+                val isRateOrQuotaCode = if (isComicVine) {
+                    code == 420 || code == 429
+                } else {
+                    code == 429 || code == 403
+                }
+                if (isRateOrQuotaCode && abortOnRateLimit) {
+                    val apiLabel = if (isComicVine) "Comic Vine API" else "Google Books API"
+                    throw RateLimitExceededException(
+                        "Limite de cota da $apiLabel atingido (HTTP $code). Ciclo reagendado automaticamente."
+                    )
+                }
+                if ((code == 429 || code == 420) && attempt < 2) {
                     attempt++
                     val retryAfterSec = e.response()?.headers()?.get("Retry-After")?.toLongOrNull()
                     val waitMs = retryAfterSec?.times(1000L)?.coerceAtMost(15_000L) ?: backoffMs
@@ -130,7 +149,9 @@ class MetadataEnricher(
     suspend fun enrichSingleItem(
         item: MediaItemEntity,
         force: Boolean = false,
-        respectRateLimit: Boolean = true
+        respectRateLimit: Boolean = true,
+        abortOnRateLimit: Boolean = false,
+        minIntervalOverrideMs: Long? = null
     ): Boolean {
         if (item.metadataStatus == MetadataStatus.MANUAL && !force) return false
         if (item.metadataStatus == MetadataStatus.FOUND && !force) {
@@ -141,8 +162,19 @@ class MetadataEnricher(
         }
 
         val enriched = when (item.category) {
-            MediaCategory.LIVROS -> enrichBookItem(item, respectRateLimit)
-            MediaCategory.QUADRINHOS -> enrichComicViaSeries(item, force, respectRateLimit)
+            MediaCategory.LIVROS -> enrichBookItem(
+                item = item,
+                respectRateLimit = respectRateLimit,
+                abortOnRateLimit = abortOnRateLimit,
+                minIntervalOverrideMs = minIntervalOverrideMs
+            )
+            MediaCategory.QUADRINHOS -> enrichComicViaSeries(
+                item = item,
+                force = force,
+                respectRateLimit = respectRateLimit,
+                abortOnRateLimit = abortOnRateLimit,
+                minIntervalOverrideMs = minIntervalOverrideMs
+            )
             MediaCategory.REVISTAS -> enrichMagazineViaFolder(item)
         }
 
@@ -179,7 +211,12 @@ class MetadataEnricher(
         return true
     }
 
-    private suspend fun enrichBookItem(item: MediaItemEntity, respectRateLimit: Boolean): Boolean {
+    private suspend fun enrichBookItem(
+        item: MediaItemEntity,
+        respectRateLimit: Boolean,
+        abortOnRateLimit: Boolean = false,
+        minIntervalOverrideMs: Long? = null
+    ): Boolean {
         val parsed = FilenameParser.parse(item.fileName)
         val searchTitle = item.displayTitle.ifBlank { parsed.cleanTitle }
         val searchAuthor = item.authors.ifBlank { parsed.author }
@@ -196,7 +233,12 @@ class MetadataEnricher(
             return false
         }
 
-        val candidates = searchBooks(query, respectRateLimit)
+        val candidates = searchBooks(
+            query = query,
+            respectRateLimit = respectRateLimit,
+            abortOnRateLimit = abortOnRateLimit,
+            minIntervalOverrideMs = minIntervalOverrideMs
+        )
         val fused = fuseTopCandidates(candidates, searchTitle)
         if (fused == null) {
             mediaItemDao.updateMetadataStatus(item.driveFileId, MetadataStatus.NOT_FOUND)
@@ -231,7 +273,9 @@ class MetadataEnricher(
     private suspend fun enrichComicViaSeries(
         item: MediaItemEntity,
         force: Boolean,
-        respectRateLimit: Boolean
+        respectRateLimit: Boolean,
+        abortOnRateLimit: Boolean = false,
+        minIntervalOverrideMs: Long? = null
     ): Boolean {
         val folder = folderDao.getById(item.parentFolderId)
         val seriesId = item.seriesId ?: "series_${item.parentFolderId}"
@@ -297,7 +341,7 @@ class MetadataEnricher(
 
             val existingById = seriesDao.getById(seriesId)
             if (existingById?.metadataStatus == MetadataStatus.NOT_FOUND) {
-                mediaItemDao.updateMetadataStatus(item.driveFileId, MetadataStatus.NOT_FOUND)
+                markComicSeriesNotFound(item, seriesId)
                 return false
             }
         }
@@ -305,9 +349,17 @@ class MetadataEnricher(
         val comicVineKey = effectiveComicVineApiKey()
         if (comicVineKey.isBlank()) {
             // Fallback to Portuguese-first Google Books when no Comic Vine key is present
-            val gbFallback = fuseTopCandidates(searchBooks(cleanSeriesTitle, respectRateLimit), cleanSeriesTitle)
+            val gbFallback = fuseTopCandidates(
+                searchBooks(
+                    query = cleanSeriesTitle,
+                    respectRateLimit = respectRateLimit,
+                    abortOnRateLimit = abortOnRateLimit,
+                    minIntervalOverrideMs = minIntervalOverrideMs
+                ),
+                cleanSeriesTitle
+            )
             if (gbFallback == null) {
-                mediaItemDao.updateMetadataStatus(item.driveFileId, MetadataStatus.NOT_FOUND)
+                markComicSeriesNotFound(item, seriesId)
                 return false
             }
 
@@ -352,7 +404,12 @@ class MetadataEnricher(
         }
 
         // 2. Query Comic Vine API with clean series title + mandatory User-Agent + field_list
-        val comicCandidates = searchComicVine(cleanSeriesTitle, comicVineKey)
+        val comicCandidates = searchComicVine(
+            query = cleanSeriesTitle,
+            apiKey = comicVineKey,
+            abortOnRateLimit = abortOnRateLimit,
+            minIntervalOverrideMs = minIntervalOverrideMs
+        )
         val best = fuseTopCandidates(comicCandidates, cleanSeriesTitle)
         if (best == null) {
             val notFoundSeries = (seriesDao.getById(seriesId) ?: SeriesEntity(
@@ -365,7 +422,7 @@ class MetadataEnricher(
                 updatedAt = System.currentTimeMillis()
             )
             seriesDao.upsert(notFoundSeries)
-            mediaItemDao.updateMetadataStatus(item.driveFileId, MetadataStatus.NOT_FOUND)
+            markComicSeriesNotFound(item, seriesId)
             return false
         }
 
@@ -404,6 +461,17 @@ class MetadataEnricher(
             remoteCoverUrl = updatedSeries.coverUrl
         )
         return true
+    }
+
+    private suspend fun markComicSeriesNotFound(item: MediaItemEntity, seriesId: String) {
+        val now = System.currentTimeMillis()
+        mediaItemDao.updateMetadataStatus(item.driveFileId, MetadataStatus.NOT_FOUND, attemptAt = now)
+        if (!item.seriesId.isNullOrBlank()) {
+            mediaItemDao.updatePendingStatusBySeriesId(seriesId, MetadataStatus.NOT_FOUND, attemptAt = now)
+        }
+        if (item.seriesGroupName.isNotBlank()) {
+            mediaItemDao.updatePendingStatusBySeriesGroup(item.seriesGroupName, MetadataStatus.NOT_FOUND, attemptAt = now)
+        }
     }
 
     private suspend fun propagateSeriesToRoom(
@@ -563,7 +631,9 @@ class MetadataEnricher(
      */
     private suspend fun searchBooks(
         query: String,
-        respectRateLimit: Boolean
+        respectRateLimit: Boolean,
+        abortOnRateLimit: Boolean = false,
+        minIntervalOverrideMs: Long? = null
     ): List<MetadataCandidate> {
         val apiKey = effectiveGoogleBooksApiKey()
 
@@ -571,7 +641,9 @@ class MetadataEnricher(
             query = query,
             langRestrict = "pt",
             apiKey = apiKey,
-            respectRateLimit = respectRateLimit
+            respectRateLimit = respectRateLimit,
+            abortOnRateLimit = abortOnRateLimit,
+            minIntervalOverrideMs = minIntervalOverrideMs
         )
         val ptHasCover = ptResults.take(3).any { !it.coverUrl.isNullOrBlank() }
         val ptHasSynopsis = ptResults.take(3).any { it.synopsis.isNotBlank() }
@@ -581,7 +653,9 @@ class MetadataEnricher(
                 query = query,
                 langRestrict = null,
                 apiKey = apiKey,
-                respectRateLimit = respectRateLimit
+                respectRateLimit = respectRateLimit,
+                abortOnRateLimit = abortOnRateLimit,
+                minIntervalOverrideMs = minIntervalOverrideMs
             )
             (ptResults + globalResults).distinctBy {
                 "${it.title.lowercase()}|${it.authors.lowercase()}|${it.coverUrl.orEmpty()}"
@@ -598,8 +672,11 @@ class MetadataEnricher(
             return combinedGoogle
         }
 
-        val openLibraryResults = runCatching {
-            executeApiCall(respectRateLimit = respectRateLimit) {
+        val openLibraryResults = try {
+            executeApiCall(
+                respectRateLimit = respectRateLimit,
+                minIntervalOverrideMs = minIntervalOverrideMs
+            ) {
                 openLibraryApi.searchBooks(query = query, limit = 3)
             }.docs.orEmpty().mapNotNull { doc ->
                 val title = doc.title?.trim().orEmpty()
@@ -618,7 +695,11 @@ class MetadataEnricher(
                     publisher = doc.publisher.orEmpty().firstOrNull().orEmpty()
                 )
             }
-        }.getOrElse { emptyList() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyList()
+        }
 
         return if (combinedGoogle.isNotEmpty()) {
             combinedGoogle + openLibraryResults
@@ -631,10 +712,16 @@ class MetadataEnricher(
         query: String,
         langRestrict: String?,
         apiKey: String?,
-        respectRateLimit: Boolean
+        respectRateLimit: Boolean,
+        abortOnRateLimit: Boolean = false,
+        minIntervalOverrideMs: Long? = null
     ): List<MetadataCandidate> {
-        return runCatching {
-            executeApiCall(respectRateLimit = respectRateLimit) {
+        return try {
+            executeApiCall(
+                respectRateLimit = respectRateLimit,
+                abortOnRateLimit = abortOnRateLimit,
+                minIntervalOverrideMs = minIntervalOverrideMs
+            ) {
                 googleBooksApi.searchVolumes(
                     query = query,
                     maxResults = 3,
@@ -643,7 +730,13 @@ class MetadataEnricher(
                     apiKey = apiKey
                 )
             }.items.orEmpty().mapNotNull { item -> mapGoogleBookItem(item, langRestrict) }
-        }.getOrElse { emptyList() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: RateLimitExceededException) {
+            throw e
+        } catch (_: Exception) {
+            emptyList()
+        }
     }
 
     private fun mapGoogleBookItem(
@@ -670,9 +763,19 @@ class MetadataEnricher(
         )
     }
 
-    private suspend fun searchComicVine(query: String, apiKey: String): List<MetadataCandidate> {
-        return runCatching {
-            executeApiCall(respectRateLimit = true, isComicVine = true) {
+    private suspend fun searchComicVine(
+        query: String,
+        apiKey: String,
+        abortOnRateLimit: Boolean = false,
+        minIntervalOverrideMs: Long? = null
+    ): List<MetadataCandidate> {
+        return try {
+            executeApiCall(
+                respectRateLimit = true,
+                isComicVine = true,
+                abortOnRateLimit = abortOnRateLimit,
+                minIntervalOverrideMs = minIntervalOverrideMs
+            ) {
                 comicVineApi.searchVolumes(
                     apiKey = apiKey,
                     query = query,
@@ -697,7 +800,13 @@ class MetadataEnricher(
                     publisher = vol.publisher?.name.orEmpty()
                 )
             }
-        }.getOrElse { emptyList() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: RateLimitExceededException) {
+            throw e
+        } catch (_: Exception) {
+            emptyList()
+        }
     }
 
     private fun stripHtml(raw: String): String {

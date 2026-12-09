@@ -13,6 +13,7 @@ import com.example.data.local.entity.SeriesEntity
 import com.example.data.local.entity.SyncCheckpointEntity
 import com.example.data.remote.drive.DriveApiService
 import com.example.data.remote.drive.DriveFileDto
+import com.example.data.storage.MetadataCatalogManager
 import com.example.domain.model.MediaCategory
 import com.example.domain.model.MetadataStatus
 import com.example.domain.model.SupportedFormats
@@ -55,7 +56,8 @@ class DriveSyncEngine(
     private val seriesDao: SeriesDao,
     private val mediaItemDao: MediaItemDao,
     private val checkpointDao: SyncCheckpointDao,
-    private val settingsRepository: SettingsRepository
+    private val settingsRepository: SettingsRepository,
+    private val metadataCatalogManager: MetadataCatalogManager
 ) {
     companion object {
         const val MAX_PARENTS_PER_BATCH = 15
@@ -206,10 +208,11 @@ class DriveSyncEngine(
     }
 
     /**
-     * Scans the optional `_DriveShelf_Capas` folder in Google Drive and links each
-     * `<driveFileId>.jpg` (or .jpeg/.png/.webp) directly to the matching MediaItemEntity.
-     * Uses Drive API media download URLs authenticated by DriveAuthInterceptor so covers
-     * load instantly for .mobi, .cbz, .cbr, and .pdf without expiring 403 thumbnail links.
+     * Scans any accessible `_DriveShelf_Capas` folder (own Drive OR shared with guest accounts,
+     * intentionally omitting `'root' in parents`) and links each `<driveFileId>.jpg`
+     * (or .jpeg/.png/.webp) directly to the matching MediaItemEntity.
+     * Uses Drive API media download URLs with `supportsAllDrives=true` authenticated by
+     * DriveAuthInterceptor so shared and private covers load reliably for .mobi, .cbz, .cbr, and .pdf.
      */
     private suspend fun syncDriveShelfCoversFolder(
         foldersScanned: Int,
@@ -223,7 +226,9 @@ class DriveSyncEngine(
                 driveApi.listFiles(
                     query = coversFolderQuery,
                     pageSize = 10,
-                    fields = "files(id, name)"
+                    fields = "files(id, name)",
+                    includeItemsFromAllDrives = true,
+                    supportsAllDrives = true
                 )
             }.files
         }.getOrElse { emptyList() }
@@ -238,6 +243,8 @@ class DriveSyncEngine(
 
         var pageToken: String? = null
         var linkedCount = 0
+        var catalogGzCandidate: DriveFileDto? = null
+        var catalogJsonCandidate: DriveFileDto? = null
 
         do {
             currentCoroutineContext().ensureActive()
@@ -247,13 +254,24 @@ class DriveSyncEngine(
                         query = query,
                         pageSize = PAGE_SIZE,
                         pageToken = pageToken,
-                        fields = "nextPageToken, files(id, name, thumbnailLink)"
+                        fields = "nextPageToken, files(id, name, modifiedTime, thumbnailLink)",
+                        includeItemsFromAllDrives = true,
+                        supportsAllDrives = true
                     )
                 }
             }.getOrNull() ?: break
 
             val mappings = response.files.mapNotNull { coverFile ->
-                val lowerName = coverFile.name.lowercase()
+                val lowerName = coverFile.name.trim().lowercase(Locale.ROOT)
+                if (lowerName == MetadataCatalogManager.CATALOG_FILE_NAME_GZ) {
+                    catalogGzCandidate = pickNewerDriveFile(catalogGzCandidate, coverFile)
+                    return@mapNotNull null
+                }
+                if (lowerName == MetadataCatalogManager.CATALOG_FILE_NAME_JSON) {
+                    catalogJsonCandidate = pickNewerDriveFile(catalogJsonCandidate, coverFile)
+                    return@mapNotNull null
+                }
+
                 val isImage = lowerName.endsWith(".jpg") ||
                     lowerName.endsWith(".jpeg") ||
                     lowerName.endsWith(".png") ||
@@ -263,7 +281,7 @@ class DriveSyncEngine(
                 val targetDriveFileId = coverFile.name.substringBeforeLast('.').trim()
                 if (targetDriveFileId.length < 10) return@mapNotNull null
 
-                val coverUrl = "https://www.googleapis.com/drive/v3/files/${coverFile.id}?alt=media"
+                val coverUrl = "https://www.googleapis.com/drive/v3/files/${coverFile.id}?alt=media&supportsAllDrives=true"
                 targetDriveFileId to coverUrl
             }
 
@@ -281,6 +299,58 @@ class DriveSyncEngine(
 
             pageToken = response.nextPageToken
         } while (!pageToken.isNullOrBlank())
+
+        // Auto-merge shared metadata catalog if present in `_DriveShelf_Capas` and newer than last import
+        val catalogFile = catalogGzCandidate ?: catalogJsonCandidate
+        if (catalogFile != null) {
+            val remoteModifiedMs = catalogFile.modifiedTime?.let {
+                runCatching { Instant.parse(it).toEpochMilli() }.getOrNull()
+            } ?: 0L
+            val lastImportedMs = settingsRepository.getSnapshot().lastMetadataCatalogImportMs
+            val shouldImport = if (remoteModifiedMs > 0L) {
+                remoteModifiedMs > lastImportedMs
+            } else {
+                lastImportedMs == 0L
+            }
+            if (shouldImport) {
+                onProgress(
+                    SyncProgress(
+                        phaseLabel = "Importando catálogo de metadados compartilhado…",
+                        foldersScanned = foldersScanned,
+                        filesIndexed = filesIndexed
+                    )
+                )
+                runCatching {
+                    val downloadResponse = executeWithBackoff {
+                        driveApi.downloadFile(catalogFile.id)
+                    }
+                    if (downloadResponse.isSuccessful) {
+                        val body = downloadResponse.body()
+                        if (body != null) {
+                            body.use { responseBody ->
+                                val result = metadataCatalogManager.importFromStream(responseBody.byteStream())
+                                val marker = if (remoteModifiedMs > 0L) remoteModifiedMs else System.currentTimeMillis()
+                                settingsRepository.setLastMetadataCatalogImportMs(marker)
+                                onProgress(
+                                    SyncProgress(
+                                        phaseLabel = "Metadados mesclados (${result.updatedItems} itens)…",
+                                        foldersScanned = foldersScanned,
+                                        filesIndexed = filesIndexed
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun pickNewerDriveFile(current: DriveFileDto?, candidate: DriveFileDto): DriveFileDto {
+        if (current == null) return candidate
+        val currentTs = current.modifiedTime?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() } ?: 0L
+        val candidateTs = candidate.modifiedTime?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() } ?: 0L
+        return if (candidateTs >= currentTs) candidate else current
     }
 
     private suspend fun scanRootFolder(

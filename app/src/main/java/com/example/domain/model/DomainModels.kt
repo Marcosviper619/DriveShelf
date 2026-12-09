@@ -63,7 +63,7 @@ enum class SortOption(val displayName: String) {
 }
 
 enum class FoldersViewMode(val displayName: String) {
-    FOLDER_TREE("Árvore de Pastas"),
+    FOLDER_TREE("Pastas do Drive"),
     GROUPED_SERIES("Séries Agrupadas")
 }
 

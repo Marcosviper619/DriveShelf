@@ -16,9 +16,12 @@ import com.example.data.remote.metadata.ComicVineApiService
 import com.example.data.remote.metadata.GoogleBooksApiService
 import com.example.data.remote.metadata.OpenLibraryApiService
 import com.example.data.repository.LibraryRepository
+import com.example.data.storage.MetadataCatalogManager
 import com.example.data.storage.SafStorageManager
 import com.example.data.storage.SqliteBackupManager
 import com.example.data.sync.DriveSyncEngine
+import com.example.workers.BookBatchEnrichmentWorker
+import com.example.workers.ComicSeriesBatchEnrichmentWorker
 import com.example.workers.DownloadWorker
 import com.example.workers.DriveSyncWorker
 import com.example.workers.MetadataBatchWorker
@@ -126,6 +129,11 @@ class AppContainer(private val appContext: Context) {
             metadataEnricher = sharedMetadataEnricher
         )
 
+    val metadataCatalogManager: MetadataCatalogManager = MetadataCatalogManager(
+        context = appContext,
+        databaseProvider = { database }
+    )
+
     fun createMetadataEnricher(): MetadataEnricher = sharedMetadataEnricher
 
     fun createDriveSyncEngine(): DriveSyncEngine = DriveSyncEngine(
@@ -135,7 +143,8 @@ class AppContainer(private val appContext: Context) {
         seriesDao = database.seriesDao(),
         mediaItemDao = database.mediaItemDao(),
         checkpointDao = database.syncCheckpointDao(),
-        settingsRepository = settingsRepository
+        settingsRepository = settingsRepository,
+        metadataCatalogManager = metadataCatalogManager
     )
 
     val libraryRepository: LibraryRepository = LibraryRepository(
@@ -188,6 +197,20 @@ class DriveShelfWorkerFactory(
                 workerParams = workerParameters,
                 mediaItemDao = container.database.mediaItemDao(),
                 folderDao = container.database.folderDao(),
+                metadataEnricher = container.createMetadataEnricher(),
+                settingsRepository = container.settingsRepository
+            )
+            BookBatchEnrichmentWorker::class.java.name -> BookBatchEnrichmentWorker(
+                appContext = appContext,
+                workerParams = workerParameters,
+                mediaItemDao = container.database.mediaItemDao(),
+                metadataEnricher = container.createMetadataEnricher(),
+                settingsRepository = container.settingsRepository
+            )
+            ComicSeriesBatchEnrichmentWorker::class.java.name -> ComicSeriesBatchEnrichmentWorker(
+                appContext = appContext,
+                workerParams = workerParameters,
+                mediaItemDao = container.database.mediaItemDao(),
                 metadataEnricher = container.createMetadataEnricher(),
                 settingsRepository = container.settingsRepository
             )

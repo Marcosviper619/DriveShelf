@@ -19,6 +19,8 @@ object NotificationHelper {
 
     const val NOTIF_ID_SYNC = 1001
     const val NOTIF_ID_METADATA = 1002
+    const val NOTIF_ID_BOOK_BATCH = 1003
+    const val NOTIF_ID_COMIC_BATCH = 1004
     const val NOTIF_ID_DOWNLOAD_BASE = 2000
 
     fun ensureChannels(context: Context) {
