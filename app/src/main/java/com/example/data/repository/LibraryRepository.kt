@@ -19,6 +19,7 @@ import com.example.data.local.dao.BatchEnrichmentStats
 import com.example.data.local.dao.FolderSummary
 import com.example.data.local.dao.GroupedSeriesSummary
 import com.example.data.local.dao.MediaItemDao
+import com.example.data.local.dao.PublisherCount
 import com.example.data.local.entity.FolderEntity
 import com.example.data.local.entity.MediaItemEntity
 import com.example.data.local.entity.RootFolderEntity
@@ -122,8 +123,18 @@ class LibraryRepository(
     fun observeAvailableFormats(): Flow<List<String>> =
         db.mediaItemDao().observeAvailableFormats()
 
-    fun observeAvailableGenres(): Flow<List<String>> =
-        db.mediaItemDao().observeAvailableGenres()
+    fun observeAvailableGenres(category: MediaCategory? = null): Flow<List<String>> =
+        db.mediaItemDao().observeAvailableGenres(category)
+
+    fun observeAvailableComicPublishers(): Flow<List<PublisherCount>> =
+        db.mediaItemDao().observeAvailableComicPublishers()
+
+    fun observeFavorites(): Flow<List<MediaItemEntity>> =
+        db.mediaItemDao().observeFavorites()
+
+    suspend fun setFavorite(driveFileId: String, isFavorite: Boolean) {
+        db.mediaItemDao().updateFavorite(driveFileId = driveFileId, isFavorite = isFavorite)
+    }
 
     fun observeRootFolders(): Flow<List<RootFolderEntity>> =
         db.rootFolderDao().observeAll()

@@ -7,6 +7,7 @@ import androidx.paging.cachedIn
 import androidx.work.WorkInfo
 import com.example.data.local.AppSettings
 import com.example.data.local.SettingsRepository
+import com.example.data.local.dao.PublisherCount
 import com.example.data.local.entity.MediaItemEntity
 import com.example.data.metadata.ViewportPrefetchManager
 import com.example.data.repository.LibraryRepository
@@ -73,8 +74,15 @@ class LibraryViewModel(
         .flatMapLatest { repository.observeAvailableFormats() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val availableGenres: StateFlow<List<String>> = databaseGeneration
-        .flatMapLatest { repository.observeAvailableGenres() }
+    val availableGenres: StateFlow<List<String>> = combine(
+        databaseGeneration,
+        _filterState.map { it.category }.distinctUntilChanged()
+    ) { _, category -> category }
+        .flatMapLatest { category -> repository.observeAvailableGenres(category) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val availableComicPublishers: StateFlow<List<PublisherCount>> = databaseGeneration
+        .flatMapLatest { repository.observeAvailableComicPublishers() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     // 300ms debounced FTS4 search combined with immediate filter & sort changes
@@ -142,7 +150,19 @@ class LibraryViewModel(
     }
 
     fun selectCategory(category: MediaCategory?) {
-        _filterState.update { it.copy(category = category) }
+        _filterState.update { current ->
+            val keepPublisher = category == MediaCategory.QUADRINHOS
+            val categoryChanged = current.category != category
+            current.copy(
+                category = category,
+                publisher = if (keepPublisher) current.publisher else null,
+                genre = if (categoryChanged) null else current.genre
+            )
+        }
+    }
+
+    fun selectPublisher(publisher: String?) {
+        _filterState.update { it.copy(publisher = if (it.publisher == publisher) null else publisher) }
     }
 
     fun selectGenre(genre: String?) {
@@ -159,10 +179,12 @@ class LibraryViewModel(
         downloadedOnly: Boolean,
         metadataStatus: MetadataStatus?,
         minRating: Float,
-        sortOption: SortOption
+        sortOption: SortOption,
+        publisher: String? = _filterState.value.publisher
     ) {
         _filterState.update {
             it.copy(
+                publisher = publisher,
                 genre = genre,
                 format = format,
                 downloadedOnly = downloadedOnly,

@@ -70,6 +70,7 @@ enum class FoldersViewMode(val displayName: String) {
 data class LibraryFilterState(
     val searchQuery: String = "",
     val category: MediaCategory? = null,
+    val publisher: String? = null,
     val genre: String? = null,
     val format: String? = null,
     val downloadedOnly: Boolean = false,
@@ -79,6 +80,7 @@ data class LibraryFilterState(
 ) {
     val activeFilterCount: Int
         get() = listOf(
+            publisher != null,
             genre != null,
             format != null,
             downloadedOnly,

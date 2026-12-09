@@ -5,8 +5,15 @@ import java.text.Normalizer
 import java.util.Locale
 
 /**
- * Classifies and normalizes library genres/subcategories from API metadata, Drive folder paths,
- * and title keywords into clean, consistent Portuguese labels for instant indexed filtering.
+ * Classifies and normalizes library genres into clean Portuguese labels WITHOUT title/filename guessing:
+ *
+ * - Books (`LIVROS`): NEVER guessed from title or folder during sync; derived strictly from official
+ *   API categories (Google Books / Open Library / manual edit).
+ * - Comics (`QUADRINHOS`):
+ *   - Offline sync: derived strictly from ancestor folder names (never from filename/title).
+ *   - Comic Vine enrichment: derived from official normalized `publisher` + series metadata
+ *     (overwriting any previous offline folder guess).
+ * - Magazines (`REVISTAS`): derived from official API categories or ancestor folder names (never title).
  */
 object GenreClassifier {
 
@@ -15,154 +22,303 @@ object GenreClassifier {
         val keywords: List<String>
     )
 
-    private val RULES = listOf(
+    private val API_BOOK_RULES = listOf(
         GenreRule(
             canonical = "Mangá",
-            keywords = listOf(
-                "manga", "mangas", "shonen", "seinen", "shojo", "shoujo", "manhwa", "manhua",
-                "naruto", "one piece", "berserk", "dragon ball", "bleach", "akira", "attack on titan",
-                "shingeki", "jujutsu", "chainsaw man", "demon slayer", "kimetsu", "vagabond",
-                "fullmetal", "death note", "hunter x hunter", "tokyo ghoul", "jojo", "vinland"
-            )
-        ),
-        GenreRule(
-            canonical = "Super-Heróis",
-            keywords = listOf(
-                "super-heroi", "super heroi", "superhero", "marvel", "dc comics", "dc ", "vertigo",
-                "image comics", "homem-aranha", "spider-man", "batman", "superman", "x-men",
-                "vingadores", "avengers", "invencivel", "invincible", "spawn", "demolidor",
-                "daredevil", "wolverine", "deadpool", "liga da justica", "justice league",
-                "mulher-maravilha", "wonder woman", "flash", "lanterna verde", "green lantern",
-                "homem de ferro", "iron man", "capitao america", "thor", "hulk", "watchmen",
-                "the boys", "hellboy", "sandman", "justiceiro", "punisher"
-            )
+            keywords = listOf("manga", "manhwa", "manhua", "shonen", "seinen", "shojo", "shoujo")
         ),
         GenreRule(
             canonical = "Ficção Científica",
             keywords = listOf(
-                "ficcao cientifica", "sci-fi", "scifi", "science fiction", "cyberpunk", "distopia",
-                "dystopia", "space opera", "duna", "dune", "fundacao", "foundation", "asimov",
-                "neuromancer", "blade runner", "star wars", "star trek", "1984", "admiravel mundo novo",
-                "fahrenheit", "solaris", "hyperion", "problema dos tres corpos", "three-body"
+                "ficcao cientifica", "science fiction", "sci-fi", "scifi",
+                "cyberpunk", "space opera", "dystopian", "distopia"
             )
         ),
         GenreRule(
             canonical = "Fantasia",
-            keywords = listOf(
-                "fantasia", "fantasy", "epic fantasy", "high fantasy", "magia", "dragoes",
-                "senhor dos aneis", "lord of the rings", "hobbit", "tolkien", "harry potter",
-                "witcher", "bruxo", "guerra dos tronos", "game of thrones", "crônicas de gelo",
-                "cronicas de gelo", "narnia", "mistborn", "stormlight", "sanderson", "nome do vento"
-            )
+            keywords = listOf("fantasia", "fantasy", "epic fantasy", "high fantasy", "urban fantasy")
         ),
         GenreRule(
             canonical = "Terror",
-            keywords = listOf(
-                "terror", "horror", "sobrenatural", "supernatural", "gothic", "gotico", "lovecraft",
-                "stephen king", "dracula", "frankenstein", "zumbi", "zombie", "walking dead",
-                "junji ito", "assombracao", "pesadelo", "occult", "ocultismo"
-            )
+            keywords = listOf("terror", "horror", "supernatural", "sobrenatural", "gothic", "occult")
         ),
         GenreRule(
             canonical = "Suspense",
             keywords = listOf(
-                "suspense", "thriller", "misterio", "mystery", "detetive", "policial", "crime",
-                "noir", "agatha christie", "sherlock"
-            )
-        ),
-        GenreRule(
-            canonical = "Games",
-            keywords = listOf(
-                "games", "game", "videogame", "video game", "playstation", "nintendo", "xbox",
-                "pc gamer", "retrogame", "arcade", "super gamepower", "acao games", "gamers",
-                "old!gamer", "world of warcraft", "zelda", "mario", "sonic", "rpg"
+                "suspense", "thriller", "thrillers", "mystery", "misterio",
+                "detective", "policial", "crime", "noir", "espionage"
             )
         ),
         GenreRule(
             canonical = "Tecnologia",
             keywords = listOf(
-                "tecnologia", "technology", "computers", "computacao", "programacao", "programming",
-                "software", "linux", "android", "kotlin", "python", "java", "inteligencia artificial",
-                "machine learning", "engenharia", "hardware", "redes", "seguranca", "hacking",
-                "info exame", "wired", "algoritmos", "clean code", "devops"
-            )
-        ),
-        GenreRule(
-            canonical = "História",
-            keywords = listOf(
-                "historia", "history", "guerra", "segunda guerra", "world war", "imperio",
-                "civilizacao", "arqueologia", "medieval", "roma", "grecia", "egito", "aventuras na historia",
-                "sapiens", "biografia historica", "geopolitica"
-            )
-        ),
-        GenreRule(
-            canonical = "Infantil",
-            keywords = listOf(
-                "infantil", "juvenile", "children", "kids", "crianca", "turma da monica", "monica",
-                "disney", "pato donald", "mickey", "tio patinhas", "pequeno principe", "fabula",
-                "quadrinhos infantis", "young adult", "juvenil"
-            )
-        ),
-        GenreRule(
-            canonical = "Clássicos",
-            keywords = listOf(
-                "classico", "classicos", "classic", "classics", "literatura brasileira",
-                "literatura mundial", "machado de assis", "dostoievski", "tolstoi", "kafka",
-                "orwell", "shakespeare", "homero", "iliada", "odisseia", "dom quixote",
-                "revolucao dos bichos", "animal farm", "miseraveis", "jane austen", "dickens"
+                "tecnologia", "technology", "computers", "computacao", "programacao",
+                "programming", "software", "engineering", "engenharia", "data science"
             )
         ),
         GenreRule(
             canonical = "Ciência",
             keywords = listOf(
-                "ciencia", "science", "fisica", "astronomia", "cosmos", "biologia", "matematica",
-                "neurociencia", "psicologia", "superinteressante", "national geographic",
-                "scientific american", "galileu", "carl sagan", "hawking"
+                "ciencia", "science", "mathematics", "matematica", "physics", "fisica",
+                "astronomy", "astronomia", "biology", "biologia", "psychology", "psicologia",
+                "neuroscience", "neurociencia", "medicine", "medicina"
             )
+        ),
+        GenreRule(
+            canonical = "História",
+            keywords = listOf("historia", "history", "historical", "guerra", "war", "archaeology", "arqueologia")
+        ),
+        GenreRule(
+            canonical = "Biografia",
+            keywords = listOf("biografia", "biography", "autobiography", "autobiografia", "memoir", "memorias")
         ),
         GenreRule(
             canonical = "Negócios",
             keywords = listOf(
-                "negocios", "business", "economics", "economia", "financas", "investimentos",
-                "empreendedorismo", "lideranca", "produtividade", "marketing", "forbes", "exame"
+                "negocios", "business", "economics", "economia", "finance", "financas",
+                "management", "lideranca", "leadership", "marketing", "self-help", "autoajuda"
             )
         ),
         GenreRule(
-            canonical = "Biografia",
-            keywords = listOf(
-                "biografia", "biography", "autobiography", "memorias", "memoir"
-            )
+            canonical = "Infantil",
+            keywords = listOf("infantil", "juvenile", "children", "kids", "young adult", "juvenil")
+        ),
+        GenreRule(
+            canonical = "Clássicos",
+            keywords = listOf("classico", "classicos", "classic", "classics", "literary collections")
+        ),
+        GenreRule(
+            canonical = "Filosofia",
+            keywords = listOf("filosofia", "philosophy", "religion", "religiao", "ethics", "etica")
+        ),
+        GenreRule(
+            canonical = "Quadrinhos",
+            keywords = listOf("comics", "graphic novels", "quadrinhos", "superheroes", "super-herois")
+        ),
+        GenreRule(
+            canonical = "Faroeste",
+            keywords = listOf("faroeste", "western", "westerns")
+        ),
+        GenreRule(
+            canonical = "Games",
+            keywords = listOf("games", "video games", "videogame", "gaming")
         ),
         GenreRule(
             canonical = "Romance",
-            keywords = listOf(
-                "romance", "drama", "fiction", "ficcao", "literatura"
-            )
+            keywords = listOf("romance", "drama", "fiction", "ficcao", "literary", "literatura")
         )
     )
 
-    fun classify(
-        apiGenres: String = "",
-        drivePath: String = "",
-        title: String = "",
-        category: MediaCategory = MediaCategory.LIVROS
+    /**
+     * Strictly folder-segment rules for offline Comic sync (NEVER applied to filenames/titles).
+     */
+    private val COMIC_FOLDER_RULES: List<Pair<Regex, String>> = listOf(
+        Regex("""(^|\s)(mangas?|shonen|seinen|shojo|shoujo|manhwa|manhua)($|\s)""") to "Mangá",
+        Regex("""(^|\s)(faroeste|western|zagor|tex(\s+willer)?|ken\s+parker|magico\s+vento|lucky\s+luke|blueberry|jonah\s+hex)($|\s)""") to "Faroeste",
+        Regex("""(^|\s)(infantil|disney|walt\s+disney|turma\s+da\s+monica|monica|mauricio\s+de\s+sousa|pato\s+donald|tio\s+patinhas|mickey|ze\s+carioca|asterix|tintin|smurfs|kids|crianca)($|\s)""") to "Infantil",
+        Regex("""(^|\s)(terror|horror|dylan\s+dog|walking\s+dead|zumbi|sobrenatural|junji\s+ito)($|\s)""") to "Terror",
+        Regex("""(^|\s)(marvel(\s+comics)?|dc(\s+comics)?|image(\s+comics)?|vertigo|super\s*herois?|superhero(es)?|valiant|wildstorm|top\s+cow|dynamite|homem\s+aranha|spider\s+man|batman|superman|x\s+men|vingadores|avengers|liga\s+da\s+justica|justice\s+league|spawn|invencivel|demolidor|wolverine|deadpool|watchmen|hellboy|the\s+boys|justiceiro)($|\s)""") to "Super-Heróis",
+        Regex("""(^|\s)(ficcao\s+cientifica|sci\s*fi|cyberpunk|star\s+wars|star\s+trek|nathan\s+never)($|\s)""") to "Ficção Científica",
+        Regex("""(^|\s)(fantasia|fantasy|conan|sandman|espada\s+e\s+magia)($|\s)""") to "Fantasia",
+        Regex("""(^|\s)(suspense|thriller|noir|policial|detetive|misterio|crime|julia\s+kendall)($|\s)""") to "Suspense",
+        Regex("""(^|\s)(aventura|aventuras|corto\s+maltese|europeu|franco\s+belga|bonelli)($|\s)""") to "Aventura"
+    )
+
+    private val MAGAZINE_FOLDER_RULES: List<Pair<Regex, String>> = listOf(
+        Regex("""(^|\s)(games?|videogames?|playstation|nintendo|xbox|retrogame|arcade|super\s+gamepower|acao\s+games|old!?gamer)($|\s)""") to "Games",
+        Regex("""(^|\s)(tecnologia|informatica|info\s+exame|wired|linux|computacao)($|\s)""") to "Tecnologia",
+        Regex("""(^|\s)(ciencia|superinteressante|national\s+geographic|galileu|scientific\s+american)($|\s)""") to "Ciência",
+        Regex("""(^|\s)(historia|aventuras\s+na\s+historia)($|\s)""") to "História",
+        Regex("""(^|\s)(negocios|economia|forbes|exame)($|\s)""") to "Negócios",
+        Regex("""(^|\s)(infantil|disney|monica)($|\s)""") to "Infantil"
+    )
+
+    private val SUPERHERO_PUBLISHERS = setOf(
+        "Marvel", "DC Comics", "Image", "Valiant", "WildStorm", "Top Cow", "Dynamite"
+    )
+    private val KIDS_PUBLISHERS = setOf("Disney", "Turma da Mônica")
+    private val MANGA_PUBLISHERS = setOf("Shueisha", "Kodansha", "Shogakukan", "VIZ Media", "JBC", "NewPOP")
+
+    private val LEADING_INDEX_REGEX = Regex("""^\d+\s*[-_.]\s*""")
+    private val MULTI_SPACE_REGEX = Regex("""\s+""")
+
+    /**
+     * Offline sync genre classification:
+     * - Books (`LIVROS`): returns `""` (never guesses genre from title or folder name).
+     * - Comics (`QUADRINHOS`): inspects ONLY ancestor folder names in `ancestorFolderPath`.
+     * - Magazines (`REVISTAS`): inspects ONLY ancestor folder names in `ancestorFolderPath`.
+     */
+    fun classifyOfflineFromFolderPath(
+        ancestorFolderPath: String,
+        category: MediaCategory
     ): String {
-        val combined = normalize("$apiGenres | $drivePath | $title")
-        if (combined.isNotBlank()) {
-            for (rule in RULES) {
-                if (rule.keywords.any { kw -> combined.contains(kw) }) {
-                    return rule.canonical
-                }
-            }
-        }
         return when (category) {
-            MediaCategory.QUADRINHOS -> "Quadrinhos"
-            MediaCategory.REVISTAS -> "Revistas"
-            MediaCategory.LIVROS -> "Geral"
+            MediaCategory.LIVROS -> ""
+            MediaCategory.QUADRINHOS -> matchFolderSegments(ancestorFolderPath, COMIC_FOLDER_RULES)
+            MediaCategory.REVISTAS -> matchFolderSegments(ancestorFolderPath, MAGAZINE_FOLDER_RULES)
         }
     }
 
-    private fun normalize(input: String): String {
+    /**
+     * Book genre classification from official API categories ONLY (Google Books / Open Library / manual input).
+     * Never uses filename, title, or Drive folder path.
+     */
+    fun classifyBookFromApi(apiGenres: String): String {
+        val normalized = foldAccents(apiGenres)
+        if (normalized.isBlank()) return ""
+        for (rule in API_BOOK_RULES) {
+            if (rule.keywords.any { kw -> normalized.contains(kw) }) {
+                return rule.canonical
+            }
+        }
+        // Keep clean primary category if Google Books returned a valid Portuguese/custom category
+        val firstCategory = apiGenres.split(',', '/', ';')
+            .map { it.trim() }
+            .firstOrNull { it.isNotBlank() && it.length <= 28 }
+        return firstCategory.orEmpty()
+    }
+
+    /**
+     * Comic genre classification after Comic Vine (or API) lookup:
+     * Uses official normalized `publisher` + series metadata (`apiGenres` / `seriesDescription`),
+     * with ancestor folder path only as final tiebreaker when publisher is unknown/generic.
+     * NEVER inspects the issue filename/title.
+     */
+    fun classifyComicFromApi(
+        publisher: String,
+        apiGenres: String = "",
+        seriesDescription: String = "",
+        ancestorFolderPath: String = ""
+    ): String {
+        val normPublisher = PublisherNormalizer.normalize(publisher)
+        val normApiMeta = foldAccents("$apiGenres | $seriesDescription")
+
+        // 1. Strong official publisher mappings
+        if (normPublisher in MANGA_PUBLISHERS) return "Mangá"
+        if (normPublisher in KIDS_PUBLISHERS) return "Infantil"
+        if (normPublisher in SUPERHERO_PUBLISHERS) return "Super-Heróis"
+
+        if (normPublisher == "Bonelli") {
+            val folderGenre = matchFolderSegments(ancestorFolderPath, COMIC_FOLDER_RULES)
+            return when {
+                folderGenre in setOf("Faroeste", "Terror", "Ficção Científica", "Suspense") -> folderGenre
+                normApiMeta.contains("western") || normApiMeta.contains("faroeste") ||
+                    normApiMeta.contains("cowboy") || normApiMeta.contains("frontier") -> "Faroeste"
+                normApiMeta.contains("horror") || normApiMeta.contains("terror") ||
+                    normApiMeta.contains("nightmare") || normApiMeta.contains("vampire") -> "Terror"
+                normApiMeta.contains("sci-fi") || normApiMeta.contains("science fiction") ||
+                    normApiMeta.contains("future") -> "Ficção Científica"
+                else -> "Faroeste"
+            }
+        }
+
+        if (normPublisher == "Vertigo") {
+            return when {
+                normApiMeta.contains("horror") || normApiMeta.contains("terror") -> "Terror"
+                normApiMeta.contains("fantasy") || normApiMeta.contains("fantasia") ||
+                    normApiMeta.contains("magic") || normApiMeta.contains("dream") -> "Fantasia"
+                else -> "Super-Heróis"
+            }
+        }
+
+        if (normPublisher == "Dark Horse") {
+            return when {
+                normApiMeta.contains("manga") -> "Mangá"
+                normApiMeta.contains("horror") || normApiMeta.contains("terror") -> "Terror"
+                normApiMeta.contains("star wars") || normApiMeta.contains("sci-fi") ||
+                    normApiMeta.contains("science fiction") -> "Ficção Científica"
+                normApiMeta.contains("superhero") || normApiMeta.contains("super-heroi") -> "Super-Heróis"
+                normApiMeta.contains("fantasy") || normApiMeta.contains("fantasia") ||
+                    normApiMeta.contains("barbarian") -> "Fantasia"
+                else -> matchFolderSegments(ancestorFolderPath, COMIC_FOLDER_RULES).ifBlank { "Fantasia" }
+            }
+        }
+
+        // 2. Inspect official API genres/series description
+        if (normApiMeta.isNotBlank()) {
+            when {
+                normApiMeta.contains("manga") || normApiMeta.contains("manhwa") -> return "Mangá"
+                normApiMeta.contains("western") || normApiMeta.contains("faroeste") -> return "Faroeste"
+                normApiMeta.contains("superhero") || normApiMeta.contains("super-heroi") -> return "Super-Heróis"
+                normApiMeta.contains("horror") || normApiMeta.contains("terror") -> return "Terror"
+                normApiMeta.contains("science fiction") || normApiMeta.contains("sci-fi") ||
+                    normApiMeta.contains("ficcao cientifica") -> return "Ficção Científica"
+                normApiMeta.contains("fantasy") || normApiMeta.contains("fantasia") -> return "Fantasia"
+                normApiMeta.contains("children") || normApiMeta.contains("juvenile") ||
+                    normApiMeta.contains("infantil") -> return "Infantil"
+                normApiMeta.contains("mystery") || normApiMeta.contains("noir") ||
+                    normApiMeta.contains("detective") || normApiMeta.contains("suspense") -> return "Suspense"
+            }
+        }
+
+        // 3. Fallback to ancestor folder path (never filename)
+        val fromFolder = matchFolderSegments(ancestorFolderPath, COMIC_FOLDER_RULES)
+        if (fromFolder.isNotBlank()) return fromFolder
+
+        return "Quadrinhos"
+    }
+
+    /**
+     * Manual edit classification: uses explicitly entered genres (and publisher for comics),
+     * falling back to ancestor folder path for comics/magazines, NEVER title.
+     */
+    fun classifyManual(
+        genres: String,
+        publisher: String,
+        ancestorFolderPath: String,
+        category: MediaCategory
+    ): String {
+        return when (category) {
+            MediaCategory.LIVROS -> classifyBookFromApi(genres)
+            MediaCategory.QUADRINHOS -> {
+                val fromApi = classifyBookFromApi(genres)
+                if (fromApi.isNotBlank() && fromApi != "Quadrinhos") {
+                    fromApi
+                } else {
+                    classifyComicFromApi(
+                        publisher = publisher,
+                        apiGenres = genres,
+                        ancestorFolderPath = ancestorFolderPath
+                    )
+                }
+            }
+            MediaCategory.REVISTAS -> {
+                classifyBookFromApi(genres).ifBlank {
+                    classifyOfflineFromFolderPath(ancestorFolderPath, MediaCategory.REVISTAS)
+                }
+            }
+        }
+    }
+
+    private fun matchFolderSegments(
+        ancestorFolderPath: String,
+        rules: List<Pair<Regex, String>>
+    ): String {
+        if (ancestorFolderPath.isBlank()) return ""
+        val segments = ancestorFolderPath.split('/')
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .asReversed()
+
+        for (rawSegment in segments) {
+            val cleaned = foldAccents(rawSegment)
+                .replace(LEADING_INDEX_REGEX, "")
+                .replace('_', ' ')
+                .replace('-', ' ')
+                .replace(MULTI_SPACE_REGEX, " ")
+                .trim()
+            if (cleaned.isBlank()) continue
+
+            for ((regex, canonical) in rules) {
+                if (regex.containsMatchIn(cleaned)) {
+                    return canonical
+                }
+            }
+        }
+        return ""
+    }
+
+    private fun foldAccents(input: String): String {
         val decomposed = Normalizer.normalize(input.lowercase(Locale.ROOT), Normalizer.Form.NFD)
         return decomposed.replace(Regex("""\p{InCombiningDiacriticalMarks}+"""), "")
     }

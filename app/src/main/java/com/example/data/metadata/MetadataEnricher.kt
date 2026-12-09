@@ -20,6 +20,7 @@ import com.example.domain.model.MetadataStatus
 import com.example.domain.util.CoverUrlOptimizer
 import com.example.domain.util.FilenameParser
 import com.example.domain.util.GenreClassifier
+import com.example.domain.util.PublisherNormalizer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
@@ -246,12 +247,8 @@ class MetadataEnricher(
         }
 
         val resolvedTitle = fused.title.ifBlank { item.displayTitle }
-        val normalizedGenre = GenreClassifier.classify(
-            apiGenres = fused.genres,
-            drivePath = item.drivePath,
-            title = resolvedTitle,
-            category = item.category
-        )
+        val normalizedGenre = GenreClassifier.classifyBookFromApi(fused.genres)
+        val normalizedPublisher = PublisherNormalizer.normalize(fused.publisher)
 
         mediaItemDao.updateMetadata(
             driveFileId = item.driveFileId,
@@ -260,7 +257,7 @@ class MetadataEnricher(
             synopsis = fused.synopsis,
             genres = fused.genres,
             normalizedGenre = normalizedGenre,
-            publisher = fused.publisher,
+            publisher = normalizedPublisher,
             publishedYear = fused.publishedYear ?: item.publishedYear,
             pageCount = fused.pageCount?.takeIf { it > 0 },
             markPageCountChecked = true,
@@ -316,15 +313,11 @@ class MetadataEnricher(
         }
 
         val normalizedGenre = if (item.normalizedGenre.isBlank()) {
-            GenreClassifier.classify(
-                apiGenres = fused.genres,
-                drivePath = item.drivePath,
-                title = item.displayTitle.ifBlank { fused.title },
-                category = item.category
-            )
+            GenreClassifier.classifyBookFromApi(fused.genres)
         } else {
             ""
         }
+        val normalizedPublisher = PublisherNormalizer.normalize(fused.publisher)
 
         val validPageCount = fused.pageCount?.takeIf { it > 0 }
         mediaItemDao.backfillMissingBookFieldsPhase2(
@@ -334,7 +327,7 @@ class MetadataEnricher(
             ratingsCount = fused.ratingsCount,
             genres = fused.genres,
             normalizedGenre = normalizedGenre,
-            publisher = fused.publisher,
+            publisher = normalizedPublisher,
             publishedYear = fused.publishedYear
         )
         return validPageCount != null
@@ -354,6 +347,9 @@ class MetadataEnricher(
             ?: item.displayTitle
         val cleanSeriesTitle = FilenameParser.cleanSeriesName(rawSeriesTitle)
 
+        val ancestorFolderPath = item.drivePath.substringBeforeLast('/', "")
+        val offlineFallbackPublisher = PublisherNormalizer.inferFromFolderPath(ancestorFolderPath)
+
         // 1. ROOM SERIES CACHE: check SeriesEntity by seriesId OR by normalized series title,
         //    and also check sibling items sharing the same seriesGroupName (e.g., Zagor #002 after Zagor #001)
         if (!force) {
@@ -362,11 +358,13 @@ class MetadataEnricher(
             } ?: seriesDao.findByTitleIgnoreCase(cleanSeriesTitle)
 
             if (cachedSeries != null && cachedSeries.synopsis.isNotBlank()) {
-                val normalizedGenre = GenreClassifier.classify(
+                val resolvedPublisher = PublisherNormalizer.normalize(cachedSeries.publisher)
+                    .ifBlank { offlineFallbackPublisher }
+                val normalizedGenre = GenreClassifier.classifyComicFromApi(
+                    publisher = resolvedPublisher,
                     apiGenres = cachedSeries.genres,
-                    drivePath = item.drivePath,
-                    title = cachedSeries.title,
-                    category = MediaCategory.QUADRINHOS
+                    seriesDescription = cachedSeries.synopsis,
+                    ancestorFolderPath = ancestorFolderPath
                 )
                 propagateSeriesToRoom(
                     item = item,
@@ -374,7 +372,7 @@ class MetadataEnricher(
                     synopsis = cachedSeries.synopsis,
                     genres = cachedSeries.genres,
                     normalizedGenre = normalizedGenre,
-                    publisher = cachedSeries.publisher,
+                    publisher = resolvedPublisher,
                     averageRating = cachedSeries.averageRating,
                     ratingsCount = cachedSeries.ratingsCount,
                     remoteCoverUrl = cachedSeries.coverUrl
@@ -388,11 +386,13 @@ class MetadataEnricher(
                     excludeDriveFileId = item.driveFileId
                 )
                 if (cachedSibling != null) {
-                    val normalizedGenre = GenreClassifier.classify(
+                    val resolvedPublisher = PublisherNormalizer.normalize(cachedSibling.publisher)
+                        .ifBlank { offlineFallbackPublisher }
+                    val normalizedGenre = GenreClassifier.classifyComicFromApi(
+                        publisher = resolvedPublisher,
                         apiGenres = cachedSibling.genres,
-                        drivePath = item.drivePath,
-                        title = cleanSeriesTitle,
-                        category = MediaCategory.QUADRINHOS
+                        seriesDescription = cachedSibling.synopsis,
+                        ancestorFolderPath = ancestorFolderPath
                     )
                     propagateSeriesToRoom(
                         item = item,
@@ -400,7 +400,7 @@ class MetadataEnricher(
                         synopsis = cachedSibling.synopsis,
                         genres = cachedSibling.genres,
                         normalizedGenre = normalizedGenre,
-                        publisher = cachedSibling.publisher,
+                        publisher = resolvedPublisher,
                         averageRating = cachedSibling.averageRating,
                         ratingsCount = cachedSibling.ratingsCount,
                         remoteCoverUrl = null
@@ -437,11 +437,13 @@ class MetadataEnricher(
                 "Coleção catalogada da série \"$cleanSeriesTitle\"."
             }
             val resolvedGenres = gbFallback.genres.ifBlank { "Quadrinhos" }
-            val normalizedGenre = GenreClassifier.classify(
+            val resolvedPublisher = PublisherNormalizer.normalize(gbFallback.publisher)
+                .ifBlank { offlineFallbackPublisher }
+            val normalizedGenre = GenreClassifier.classifyComicFromApi(
+                publisher = resolvedPublisher,
                 apiGenres = resolvedGenres,
-                drivePath = item.drivePath,
-                title = cleanSeriesTitle,
-                category = MediaCategory.QUADRINHOS
+                seriesDescription = resolvedSynopsis,
+                ancestorFolderPath = ancestorFolderPath
             )
 
             val fallbackSeries = SeriesEntity(
@@ -449,7 +451,7 @@ class MetadataEnricher(
                 folderId = item.parentFolderId,
                 title = cleanSeriesTitle,
                 category = MediaCategory.QUADRINHOS,
-                publisher = gbFallback.publisher,
+                publisher = resolvedPublisher,
                 synopsis = resolvedSynopsis,
                 genres = resolvedGenres,
                 averageRating = gbFallback.averageRating,
@@ -496,11 +498,13 @@ class MetadataEnricher(
             return false
         }
 
-        val normalizedGenre = GenreClassifier.classify(
+        val normalizedPublisher = PublisherNormalizer.normalize(best.publisher)
+            .ifBlank { offlineFallbackPublisher }
+        val normalizedGenre = GenreClassifier.classifyComicFromApi(
+            publisher = normalizedPublisher,
             apiGenres = best.genres,
-            drivePath = item.drivePath,
-            title = best.title.ifBlank { cleanSeriesTitle },
-            category = MediaCategory.QUADRINHOS
+            seriesDescription = best.synopsis,
+            ancestorFolderPath = ancestorFolderPath
         )
 
         val updatedSeries = SeriesEntity(
@@ -508,9 +512,9 @@ class MetadataEnricher(
             folderId = item.parentFolderId,
             title = cleanSeriesTitle,
             category = MediaCategory.QUADRINHOS,
-            publisher = best.publisher,
+            publisher = normalizedPublisher,
             synopsis = best.synopsis,
-            genres = best.genres.ifBlank { "Quadrinhos" },
+            genres = best.genres.ifBlank { normalizedGenre.ifBlank { "Quadrinhos" } },
             publishedYear = best.publishedYear,
             averageRating = best.averageRating,
             ratingsCount = best.ratingsCount,
@@ -610,10 +614,9 @@ class MetadataEnricher(
             ?: item.displayTitle
         val yearLabel = item.publishedYear?.let { " ($it)" }.orEmpty()
         val synopsis = "Revista catalogada na coleção \"$seriesName\"$yearLabel."
-        val normalizedGenre = GenreClassifier.classify(
-            apiGenres = item.genres,
-            drivePath = item.drivePath,
-            title = seriesName,
+        val ancestorFolderPath = item.drivePath.substringBeforeLast('/', "")
+        val normalizedGenre = GenreClassifier.classifyOfflineFromFolderPath(
+            ancestorFolderPath = ancestorFolderPath,
             category = MediaCategory.REVISTAS
         )
 
@@ -622,9 +625,9 @@ class MetadataEnricher(
             displayTitle = item.displayTitle,
             authors = item.authors.ifBlank { seriesName },
             synopsis = item.synopsis.ifBlank { synopsis },
-            genres = item.genres.ifBlank { "Revistas" },
+            genres = item.genres.ifBlank { normalizedGenre.ifBlank { "Revistas" } },
             normalizedGenre = normalizedGenre,
-            publisher = item.publisher.ifBlank { seriesName },
+            publisher = PublisherNormalizer.normalize(item.publisher),
             publishedYear = item.publishedYear,
             averageRating = item.averageRating,
             ratingsCount = item.ratingsCount,
@@ -672,10 +675,12 @@ class MetadataEnricher(
         remoteCoverUrl: String?
     ) {
         val existing = mediaItemDao.getByDriveFileId(driveFileId)
-        val normalizedGenre = GenreClassifier.classify(
-            apiGenres = genres,
-            drivePath = existing?.drivePath.orEmpty(),
-            title = title,
+        val normalizedPublisher = PublisherNormalizer.normalize(publisher)
+        val ancestorFolderPath = existing?.drivePath?.substringBeforeLast('/', "").orEmpty()
+        val normalizedGenre = GenreClassifier.classifyManual(
+            genres = genres,
+            publisher = normalizedPublisher,
+            ancestorFolderPath = ancestorFolderPath,
             category = existing?.category ?: MediaCategory.LIVROS
         )
         mediaItemDao.updateMetadata(
@@ -685,7 +690,7 @@ class MetadataEnricher(
             synopsis = synopsis.trim(),
             genres = genres.trim(),
             normalizedGenre = normalizedGenre,
-            publisher = publisher.trim(),
+            publisher = normalizedPublisher,
             publishedYear = publishedYear,
             pageCount = pageCount?.takeIf { it > 0 },
             averageRating = averageRating,
@@ -861,17 +866,18 @@ class MetadataEnricher(
                 val title = vol.name?.trim().orEmpty()
                 if (title.isBlank()) return@mapNotNull null
                 val synopsis = stripHtml(vol.deck.orEmpty().ifBlank { vol.description.orEmpty() })
+                val normalizedPub = PublisherNormalizer.normalize(vol.publisher?.name)
                 MetadataCandidate(
                     source = "Comic Vine",
                     title = title,
-                    authors = vol.publisher?.name.orEmpty(),
+                    authors = normalizedPub,
                     synopsis = synopsis,
                     genres = "Quadrinhos",
                     publishedYear = vol.startYear?.take(4)?.toIntOrNull(),
                     averageRating = null,
                     ratingsCount = 0,
                     coverUrl = CoverUrlOptimizer.selectComicVineCover(vol.image, highRes = true),
-                    publisher = vol.publisher?.name.orEmpty()
+                    publisher = normalizedPub
                 )
             }
         } catch (e: CancellationException) {

@@ -245,23 +245,48 @@ fun MediaGridCard(
                     }
                 }
 
-                // Top-right offline downloaded badge
-                if (item.isDownloaded) {
-                    Surface(
-                        color = cs.tertiaryContainer.copy(alpha = 0.94f),
-                        shape = CircleShape,
+                // Top-right status badges (Favorite star + Offline downloaded)
+                if (item.isFavorite || item.isDownloaded) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .padding(6.dp)
-                            .size(22.dp)
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Filled.CloudDone,
-                                contentDescription = "Disponível offline",
-                                tint = cs.tertiary,
-                                modifier = Modifier.size(13.dp)
-                            )
+                        if (item.isFavorite) {
+                            Surface(
+                                color = cs.background.copy(alpha = 0.88f),
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .testTag("card_favorite_badge_${item.driveFileId}")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Star,
+                                        contentDescription = "Favorito",
+                                        tint = cs.primary,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                }
+                            }
+                        }
+                        if (item.isDownloaded) {
+                            Surface(
+                                color = cs.tertiaryContainer.copy(alpha = 0.94f),
+                                shape = CircleShape,
+                                modifier = Modifier.size(22.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Filled.CloudDone,
+                                        contentDescription = "Disponível offline",
+                                        tint = cs.tertiary,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -426,6 +451,16 @@ fun MediaCompactListRow(
                                 color = cs.onSurface
                             )
                         }
+                    }
+                    if (item.isFavorite) {
+                        Icon(
+                            imageVector = Icons.Filled.Star,
+                            contentDescription = "Favorito",
+                            tint = cs.primary,
+                            modifier = Modifier
+                                .size(14.dp)
+                                .testTag("list_favorite_badge_${item.driveFileId}")
+                        )
                     }
                     if (item.isDownloaded) {
                         Icon(

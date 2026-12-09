@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -153,6 +154,18 @@ fun DetailsScreen(
                     }
                 },
                 actions = {
+                    item?.let { currentItem ->
+                        IconButton(
+                            onClick = viewModel::toggleFavorite,
+                            modifier = Modifier.testTag("details_favorite_button")
+                        ) {
+                            Icon(
+                                imageVector = if (currentItem.isFavorite) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                                contentDescription = if (currentItem.isFavorite) "Remover dos Favoritos" else "Adicionar aos Favoritos",
+                                tint = if (currentItem.isFavorite) cs.primary else cs.onSurface
+                            )
+                        }
+                    }
                     if (isEnriching) {
                         CircularProgressIndicator(
                             strokeWidth = 2.dp,
@@ -260,6 +273,16 @@ fun DetailsScreen(
                             text = authorOrSeries,
                             style = MaterialTheme.typography.titleMedium,
                             color = cs.primary
+                        )
+                    }
+
+                    val resolvedPublisher = current.publisher.ifBlank { series?.publisher.orEmpty() }
+                    if (resolvedPublisher.isNotBlank()) {
+                        Text(
+                            text = "Editora: $resolvedPublisher",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = cs.onSurfaceVariant,
+                            modifier = Modifier.testTag("details_publisher_header")
                         )
                     }
 
@@ -525,7 +548,8 @@ fun DetailsScreen(
 
                 // Genres & Publisher
                 val genres = current.genres.ifBlank { series?.genres.orEmpty() }
-                if (genres.isNotBlank() || current.publisher.isNotBlank()) {
+                val cardPublisher = current.publisher.ifBlank { series?.publisher.orEmpty() }
+                if (genres.isNotBlank() || cardPublisher.isNotBlank()) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = cs.surfaceContainer,
@@ -539,9 +563,9 @@ fun DetailsScreen(
                                 Text("Gêneros", style = MaterialTheme.typography.labelMedium, color = cs.primary)
                                 Text(genres, style = MaterialTheme.typography.bodyMedium)
                             }
-                            if (current.publisher.isNotBlank()) {
+                            if (cardPublisher.isNotBlank()) {
                                 Text("Editora", style = MaterialTheme.typography.labelMedium, color = cs.primary)
-                                Text(current.publisher, style = MaterialTheme.typography.bodyMedium)
+                                Text(cardPublisher, style = MaterialTheme.typography.bodyMedium)
                             }
                         }
                     }

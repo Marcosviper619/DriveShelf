@@ -69,6 +69,8 @@ data class SeriesEntity(
         Index(value = ["seriesId"]),
         Index(value = ["seriesGroupName"]),
         Index(value = ["normalizedGenre"]),
+        Index(value = ["publisher"]),
+        Index(value = ["isFavorite"]),
         Index(value = ["isDownloaded"]),
         Index(value = ["metadataStatus"]),
         Index(value = ["averageRating"]),
@@ -108,6 +110,7 @@ data class MediaItemEntity(
     val ratingsCount: Int = 0,
     val metadataStatus: MetadataStatus = MetadataStatus.PENDING,
     val metadataLastAttemptAt: Long = 0L,
+    val isFavorite: Boolean = false,
     val isDownloaded: Boolean = false,
     val localDocumentUri: String? = null,
     val downloadedAt: Long = 0L

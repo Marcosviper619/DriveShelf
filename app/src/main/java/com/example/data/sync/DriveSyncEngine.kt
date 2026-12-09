@@ -19,6 +19,7 @@ import com.example.domain.model.MetadataStatus
 import com.example.domain.model.SupportedFormats
 import com.example.domain.util.FilenameParser
 import com.example.domain.util.GenreClassifier
+import com.example.domain.util.PublisherNormalizer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -736,12 +737,15 @@ class DriveSyncEngine(
             parentFolderName = parentFolderName,
             grandParentFolderName = grandParentFolderName
         )
-        val normalizedGenre = GenreClassifier.classify(
-            apiGenres = "",
-            drivePath = drivePath,
-            title = parsed.cleanTitle,
+        val normalizedGenre = GenreClassifier.classifyOfflineFromFolderPath(
+            ancestorFolderPath = ancestorPath,
             category = category
         )
+        val offlinePublisher = if (category == MediaCategory.QUADRINHOS) {
+            PublisherNormalizer.inferFromFolderPath(ancestorPath)
+        } else {
+            ""
+        }
         val modifiedEpochMs = dto.modifiedTime?.let {
             runCatching { Instant.parse(it).toEpochMilli() }.getOrNull()
         } ?: 0L
@@ -759,6 +763,7 @@ class DriveSyncEngine(
             seriesId = parentFolder?.seriesId,
             seriesGroupName = parsed.seriesGroupName,
             normalizedGenre = normalizedGenre,
+            publisher = offlinePublisher,
             drivePath = drivePath,
             mimeType = dto.mimeType.ifBlank { SupportedFormats.mimeTypeForExtension(ext) },
             extension = ext,

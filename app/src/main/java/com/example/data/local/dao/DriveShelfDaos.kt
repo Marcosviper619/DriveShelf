@@ -36,12 +36,18 @@ data class DriveFileSyncPayload(
     val seriesId: String?,
     val seriesGroupName: String,
     val normalizedGenre: String,
+    val publisher: String = "",
     val drivePath: String,
     val mimeType: String,
     val extension: String,
     val fileSizeBytes: Long,
     val modifiedTime: Long,
     val thumbnailLink: String?
+)
+
+data class PublisherCount(
+    val publisher: String,
+    val itemCount: Int
 )
 
 data class GroupedSeriesSummary(
@@ -328,7 +334,8 @@ interface MediaItemDao {
             parentFolderId = :parentFolderId,
             seriesId = :seriesId,
             seriesGroupName = :seriesGroupName,
-            normalizedGenre = CASE WHEN normalizedGenre = '' THEN :normalizedGenre ELSE normalizedGenre END,
+            normalizedGenre = CASE WHEN metadataStatus = 'PENDING' THEN :normalizedGenre ELSE normalizedGenre END,
+            publisher = CASE WHEN publisher = '' AND :publisher != '' THEN :publisher ELSE publisher END,
             rootFolderId = :rootFolderId,
             category = :category,
             drivePath = :drivePath,
@@ -348,6 +355,7 @@ interface MediaItemDao {
         seriesId: String?,
         seriesGroupName: String,
         normalizedGenre: String,
+        publisher: String,
         rootFolderId: String,
         category: MediaCategory,
         drivePath: String,
@@ -379,6 +387,7 @@ interface MediaItemDao {
                     seriesId = p.seriesId,
                     seriesGroupName = p.seriesGroupName,
                     normalizedGenre = p.normalizedGenre,
+                    publisher = p.publisher,
                     drivePath = p.drivePath,
                     mimeType = p.mimeType,
                     extension = p.extension,
@@ -399,6 +408,7 @@ interface MediaItemDao {
                         seriesId = p.seriesId,
                         seriesGroupName = p.seriesGroupName,
                         normalizedGenre = p.normalizedGenre,
+                        publisher = p.publisher,
                         rootFolderId = p.rootFolderId,
                         category = p.category,
                         drivePath = p.drivePath,
@@ -430,6 +440,12 @@ interface MediaItemDao {
 
     @Query("UPDATE media_items SET localCoverPath = :localCoverPath WHERE driveFileId = :driveFileId")
     suspend fun updateLocalCoverPath(driveFileId: String, localCoverPath: String?)
+
+    @Query("UPDATE media_items SET isFavorite = :isFavorite WHERE driveFileId = :driveFileId")
+    suspend fun updateFavorite(driveFileId: String, isFavorite: Boolean)
+
+    @Query("SELECT * FROM media_items WHERE isFavorite = 1 ORDER BY displayTitle COLLATE NOCASE ASC")
+    fun observeFavorites(): Flow<List<MediaItemEntity>>
 
     @Query(
         """
@@ -494,8 +510,8 @@ interface MediaItemDao {
             authors = :authors,
             synopsis = :synopsis,
             genres = :genres,
-            normalizedGenre = CASE WHEN :normalizedGenre != '' THEN :normalizedGenre ELSE normalizedGenre END,
-            publisher = :publisher,
+            normalizedGenre = :normalizedGenre,
+            publisher = CASE WHEN :publisher != '' THEN :publisher ELSE publisher END,
             publishedYear = :publishedYear,
             pageCount = COALESCE(:pageCount, pageCount),
             pageCountChecked = CASE WHEN :markPageCountChecked = 1 OR (:pageCount IS NOT NULL AND :pageCount > 0) THEN 1 ELSE pageCountChecked END,
@@ -530,8 +546,8 @@ interface MediaItemDao {
         UPDATE media_items SET
             synopsis = :synopsis,
             genres = :genres,
-            normalizedGenre = CASE WHEN :normalizedGenre != '' THEN :normalizedGenre ELSE normalizedGenre END,
-            publisher = :publisher,
+            normalizedGenre = :normalizedGenre,
+            publisher = CASE WHEN :publisher != '' THEN :publisher ELSE publisher END,
             averageRating = :averageRating,
             ratingsCount = :ratingsCount,
             metadataStatus = :status,
@@ -556,13 +572,13 @@ interface MediaItemDao {
         UPDATE media_items SET
             synopsis = :synopsis,
             genres = :genres,
-            normalizedGenre = CASE WHEN :normalizedGenre != '' THEN :normalizedGenre ELSE normalizedGenre END,
-            publisher = :publisher,
+            normalizedGenre = :normalizedGenre,
+            publisher = CASE WHEN :publisher != '' THEN :publisher ELSE publisher END,
             averageRating = COALESCE(:averageRating, averageRating),
             ratingsCount = CASE WHEN :ratingsCount > 0 THEN :ratingsCount ELSE ratingsCount END,
             metadataStatus = :status,
             metadataLastAttemptAt = :attemptAt
-        WHERE seriesGroupName = :seriesGroupName
+        WHERE LOWER(seriesGroupName) = LOWER(:seriesGroupName)
           AND seriesGroupName != ''
           AND metadataStatus != 'MANUAL'
         """
@@ -682,8 +698,27 @@ interface MediaItemDao {
     @Query("SELECT DISTINCT extension FROM media_items WHERE extension != '' ORDER BY extension ASC")
     fun observeAvailableFormats(): Flow<List<String>>
 
-    @Query("SELECT DISTINCT normalizedGenre FROM media_items WHERE normalizedGenre != '' ORDER BY normalizedGenre COLLATE NOCASE ASC")
-    fun observeAvailableGenres(): Flow<List<String>>
+    @Query(
+        """
+        SELECT DISTINCT normalizedGenre FROM media_items
+        WHERE normalizedGenre != ''
+          AND (:category IS NULL OR category = :category)
+        ORDER BY normalizedGenre COLLATE NOCASE ASC
+        """
+    )
+    fun observeAvailableGenres(category: MediaCategory? = null): Flow<List<String>>
+
+    @Query(
+        """
+        SELECT publisher, COUNT(*) AS itemCount
+        FROM media_items
+        WHERE category = 'QUADRINHOS'
+          AND publisher != ''
+        GROUP BY publisher
+        ORDER BY itemCount DESC, publisher COLLATE NOCASE ASC
+        """
+    )
+    fun observeAvailableComicPublishers(): Flow<List<PublisherCount>>
 
     @Query("SELECT COUNT(*) FROM media_items WHERE parentFolderId = :folderId")
     suspend fun countItemsInFolder(folderId: String): Int
@@ -718,6 +753,11 @@ interface MediaItemDao {
             filter.category?.let { cat ->
                 whereClauses += "media_items.category = ?"
                 args += cat.name
+            }
+
+            filter.publisher?.takeIf { it.isNotBlank() }?.let { pub ->
+                whereClauses += "media_items.publisher = ?"
+                args += pub
             }
 
             filter.genre?.takeIf { it.isNotBlank() }?.let { genre ->

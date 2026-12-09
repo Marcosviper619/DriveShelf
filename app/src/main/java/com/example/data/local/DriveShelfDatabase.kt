@@ -45,7 +45,7 @@ class DriveShelfConverters {
         MediaItemFts::class,
         SyncCheckpointEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 @TypeConverters(DriveShelfConverters::class)
@@ -101,6 +101,24 @@ abstract class DriveShelfDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Non-destructive migration adding index on publisher, isFavorite flag + index,
+         * normalizing common publisher duplicates, and clearing old title-guessed genres on PENDING books.
+         */
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_media_items_publisher ON media_items(publisher)")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN isFavorite INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_media_items_isFavorite ON media_items(isFavorite)")
+                db.execSQL("UPDATE media_items SET normalizedGenre = '' WHERE category = 'LIVROS' AND metadataStatus = 'PENDING'")
+                db.execSQL("UPDATE media_items SET publisher = 'Marvel' WHERE LOWER(TRIM(publisher)) IN ('marvel', 'marvel comics', 'marvel worldwide', 'marvel entertainment')")
+                db.execSQL("UPDATE media_items SET publisher = 'DC Comics' WHERE LOWER(TRIM(publisher)) IN ('dc', 'dc comics', 'dc entertainment')")
+                db.execSQL("UPDATE media_items SET publisher = 'Image' WHERE LOWER(TRIM(publisher)) IN ('image', 'image comics')")
+                db.execSQL("UPDATE media_items SET publisher = 'Dark Horse' WHERE LOWER(TRIM(publisher)) IN ('dark horse', 'dark horse comics')")
+                db.execSQL("UPDATE media_items SET publisher = 'Bonelli' WHERE LOWER(TRIM(publisher)) IN ('bonelli', 'sergio bonelli', 'sergio bonelli editore', 'bonelli comics')")
+            }
+        }
+
         fun build(context: Context): DriveShelfDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
@@ -108,7 +126,7 @@ abstract class DriveShelfDatabase : RoomDatabase() {
                 DB_NAME
             )
                 .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 .fallbackToDestructiveMigration(dropAllTables = true)
                 .build()
         }

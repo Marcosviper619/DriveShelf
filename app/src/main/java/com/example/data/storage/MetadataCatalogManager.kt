@@ -8,6 +8,7 @@ import android.util.JsonWriter
 import com.example.data.local.DriveShelfDatabase
 import com.example.data.local.dao.MetadataCatalogRecord
 import com.example.domain.model.MetadataStatus
+import com.example.domain.util.PublisherNormalizer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.BufferedInputStream
@@ -203,7 +204,7 @@ class MetadataCatalogManager(
                 "driveFileId" -> driveFileId = reader.nextString().trim()
                 "displayTitle" -> displayTitle = reader.nextString().trim()
                 "author", "authors" -> author = reader.nextString().trim()
-                "publisher" -> publisher = reader.nextString().trim()
+                "publisher" -> publisher = PublisherNormalizer.normalize(reader.nextString())
                 "seriesName", "seriesGroupName" -> seriesName = reader.nextString().trim()
                 "genre", "normalizedGenre" -> genre = reader.nextString().trim()
                 "synopsis" -> synopsis = reader.nextString().trim()
@@ -271,7 +272,7 @@ class MetadataCatalogManager(
                         writer.name("driveFileId").value(item.driveFileId)
                         writer.name("displayTitle").value(item.displayTitle)
                         writer.name("author").value(item.authors)
-                        writer.name("publisher").value(item.publisher)
+                        writer.name("publisher").value(PublisherNormalizer.normalize(item.publisher))
                         writer.name("seriesName").value(item.seriesGroupName)
                         writer.name("genre").value(item.normalizedGenre.ifBlank { item.genres })
                         writer.name("synopsis").value(item.synopsis)

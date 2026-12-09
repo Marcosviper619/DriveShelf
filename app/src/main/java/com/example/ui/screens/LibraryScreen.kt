@@ -74,6 +74,7 @@ import androidx.paging.LoadState
 import androidx.paging.compose.collectAsLazyPagingItems
 import androidx.paging.compose.itemKey
 import com.example.R
+import com.example.data.local.dao.PublisherCount
 import com.example.domain.model.LibraryFilterState
 import com.example.domain.model.LibraryViewMode
 import com.example.domain.model.MediaCategory
@@ -102,6 +103,7 @@ fun LibraryScreen(
     val stats by viewModel.stats.collectAsStateWithLifecycle()
     val availableFormats by viewModel.availableFormats.collectAsStateWithLifecycle()
     val availableGenres by viewModel.availableGenres.collectAsStateWithLifecycle()
+    val availableComicPublishers by viewModel.availableComicPublishers.collectAsStateWithLifecycle()
     val syncBanner by viewModel.syncBanner.collectAsStateWithLifecycle()
     val metadataBanner by viewModel.metadataBatchBanner.collectAsStateWithLifecycle()
     val pagedItems = viewModel.pagedItems.collectAsLazyPagingItems()
@@ -295,6 +297,32 @@ fun LibraryScreen(
             }
         }
 
+        // Publisher Filter Chips (only on Quadrinhos tab)
+        if (filter.category == MediaCategory.QUADRINHOS && availableComicPublishers.isNotEmpty()) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.testTag("comic_publisher_chips_row")
+            ) {
+                item {
+                    FilterChip(
+                        selected = filter.publisher == null,
+                        onClick = { viewModel.selectPublisher(null) },
+                        label = { Text("Todas as editoras") },
+                        modifier = Modifier.testTag("chip_publisher_all")
+                    )
+                }
+                items(availableComicPublishers, key = { "pub_${it.publisher}" }) { pub ->
+                    FilterChip(
+                        selected = filter.publisher == pub.publisher,
+                        onClick = { viewModel.selectPublisher(pub.publisher) },
+                        label = { Text("${pub.publisher} (${pub.itemCount})") },
+                        modifier = Modifier.testTag("chip_publisher_${pub.publisher.lowercase(Locale.ROOT)}")
+                    )
+                }
+            }
+        }
+
         // Quick Genre / Subcategory Filter Chips
         if (availableGenres.isNotEmpty()) {
             LazyRow(
@@ -482,9 +510,18 @@ fun LibraryScreen(
             currentFilter = filter,
             availableFormats = availableFormats,
             availableGenres = availableGenres,
+            availableComicPublishers = availableComicPublishers,
             onDismiss = { showFilterSheet = false },
-            onApply = { genre, fmt, dlOnly, status, minRating, sort ->
-                viewModel.updateFilters(genre, fmt, dlOnly, status, minRating, sort)
+            onApply = { publisher, genre, fmt, dlOnly, status, minRating, sort ->
+                viewModel.updateFilters(
+                    genre = genre,
+                    format = fmt,
+                    downloadedOnly = dlOnly,
+                    metadataStatus = status,
+                    minRating = minRating,
+                    sortOption = sort,
+                    publisher = publisher
+                )
                 showFilterSheet = false
             },
             onReset = {
@@ -577,12 +614,14 @@ private fun LibraryFilterBottomSheet(
     currentFilter: LibraryFilterState,
     availableFormats: List<String>,
     availableGenres: List<String>,
+    availableComicPublishers: List<PublisherCount>,
     onDismiss: () -> Unit,
-    onApply: (String?, String?, Boolean, MetadataStatus?, Float, SortOption) -> Unit,
+    onApply: (String?, String?, String?, Boolean, MetadataStatus?, Float, SortOption) -> Unit,
     onReset: () -> Unit,
     onEnrichFilteredBatch: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var publisher by remember { mutableStateOf(currentFilter.publisher) }
     var genre by remember { mutableStateOf(currentFilter.genre) }
     var format by remember { mutableStateOf(currentFilter.format) }
     var downloadedOnly by remember { mutableStateOf(currentFilter.downloadedOnly) }
@@ -625,6 +664,27 @@ private fun LibraryFilterBottomSheet(
                         label = { Text(option.displayName) },
                         modifier = Modifier.testTag("sort_${option.name.lowercase()}")
                     )
+                }
+            }
+
+            // Publisher filter (Quadrinhos)
+            if (currentFilter.category == MediaCategory.QUADRINHOS && availableComicPublishers.isNotEmpty()) {
+                Text("Editora", style = MaterialTheme.typography.titleSmall)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        FilterChip(
+                            selected = publisher == null,
+                            onClick = { publisher = null },
+                            label = { Text("Todas") }
+                        )
+                    }
+                    items(availableComicPublishers) { pub ->
+                        FilterChip(
+                            selected = publisher == pub.publisher,
+                            onClick = { publisher = if (publisher == pub.publisher) null else pub.publisher },
+                            label = { Text("${pub.publisher} (${pub.itemCount})") }
+                        )
+                    }
                 }
             }
 
@@ -743,7 +803,7 @@ private fun LibraryFilterBottomSheet(
             }
 
             Button(
-                onClick = { onApply(genre, format, downloadedOnly, metadataStatus, minRating, sortOption) },
+                onClick = { onApply(publisher, genre, format, downloadedOnly, metadataStatus, minRating, sortOption) },
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("apply_filters_button")

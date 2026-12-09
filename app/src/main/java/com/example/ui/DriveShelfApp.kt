@@ -12,10 +12,12 @@ import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.LocalLibrary
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.LocalLibrary
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -46,6 +48,7 @@ import com.example.ui.components.UpdateAvailableDialog
 import com.example.ui.components.WhatsNewDialog
 import com.example.ui.screens.DetailsScreen
 import com.example.ui.screens.DownloadsScreen
+import com.example.ui.screens.FavoritesScreen
 import com.example.ui.screens.FoldersScreen
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.SettingsScreen
@@ -53,6 +56,7 @@ import com.example.ui.theme.DriveShelfTheme
 import com.example.ui.viewmodel.DetailsViewModel
 import com.example.ui.viewmodel.DownloadsViewModel
 import com.example.ui.viewmodel.DriveShelfViewModelFactory
+import com.example.ui.viewmodel.FavoritesViewModel
 import com.example.ui.viewmodel.FoldersViewModel
 import com.example.ui.viewmodel.LibraryViewModel
 import com.example.ui.viewmodel.SettingsViewModel
@@ -61,6 +65,7 @@ import com.example.ui.viewmodel.UpdateViewModel
 object DriveShelfRoutes {
     const val LIBRARY = "library"
     const val FOLDERS = "folders"
+    const val FAVORITES = "favorites"
     const val DOWNLOADS = "downloads"
     const val SETTINGS = "settings"
     const val DETAILS_PATTERN = "details/{driveFileId}"
@@ -89,6 +94,12 @@ private val TOP_LEVEL_DESTINATIONS = listOf(
         unselectedIcon = Icons.Outlined.Folder
     ),
     TopLevelDestination(
+        route = DriveShelfRoutes.FAVORITES,
+        label = "Favoritos",
+        selectedIcon = Icons.Filled.Star,
+        unselectedIcon = Icons.Outlined.StarBorder
+    ),
+    TopLevelDestination(
         route = DriveShelfRoutes.DOWNLOADS,
         label = "Baixados",
         selectedIcon = Icons.Filled.CloudDone,
@@ -109,6 +120,7 @@ fun DriveShelfApp(container: AppContainer) {
 
     val libraryViewModel: LibraryViewModel = viewModel(factory = factory)
     val foldersViewModel: FoldersViewModel = viewModel(factory = factory)
+    val favoritesViewModel: FavoritesViewModel = viewModel(factory = factory)
     val downloadsViewModel: DownloadsViewModel = viewModel(factory = factory)
     val settingsViewModel: SettingsViewModel = viewModel(factory = factory)
     val updateViewModel: UpdateViewModel = viewModel(factory = factory)
@@ -207,6 +219,12 @@ fun DriveShelfApp(container: AppContainer) {
                         composable(DriveShelfRoutes.FOLDERS) {
                             FoldersScreen(
                                 viewModel = foldersViewModel,
+                                onOpenDetails = { id -> navController.navigate(DriveShelfRoutes.details(id)) }
+                            )
+                        }
+                        composable(DriveShelfRoutes.FAVORITES) {
+                            FavoritesScreen(
+                                viewModel = favoritesViewModel,
                                 onOpenDetails = { id -> navController.navigate(DriveShelfRoutes.details(id)) }
                             )
                         }

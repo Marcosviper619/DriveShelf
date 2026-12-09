@@ -143,6 +143,19 @@ class DetailsViewModel(
         }
     }
 
+    fun toggleFavorite() {
+        val current = item.value ?: return
+        val next = !current.isFavorite
+        viewModelScope.launch {
+            repository.setFavorite(driveFileId, next)
+            _snackbarMessage.value = if (next) {
+                "Adicionado aos Favoritos"
+            } else {
+                "Removido dos Favoritos"
+            }
+        }
+    }
+
     fun searchManual(query: String) {
         val current = item.value ?: return
         viewModelScope.launch {

@@ -27,6 +27,12 @@ class DriveShelfViewModelFactory(
                 databaseGeneration = container.databaseGeneration
             ) as T
 
+            modelClass.isAssignableFrom(FavoritesViewModel::class.java) -> FavoritesViewModel(
+                repository = container.libraryRepository,
+                settingsRepository = container.settingsRepository,
+                databaseGeneration = container.databaseGeneration
+            ) as T
+
             modelClass.isAssignableFrom(DownloadsViewModel::class.java) -> DownloadsViewModel(
                 repository = container.libraryRepository,
                 safStorageManager = container.safStorageManager,
