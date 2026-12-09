@@ -8,6 +8,7 @@ import androidx.work.WorkInfo
 import com.example.data.local.AppSettings
 import com.example.data.local.SettingsRepository
 import com.example.data.local.entity.MediaItemEntity
+import com.example.data.metadata.ViewportPrefetchManager
 import com.example.data.repository.LibraryRepository
 import com.example.domain.model.LibraryFilterState
 import com.example.domain.model.LibraryStats
@@ -54,6 +55,7 @@ data class MetadataBatchBannerState(
 class LibraryViewModel(
     private val repository: LibraryRepository,
     private val settingsRepository: SettingsRepository,
+    private val viewportPrefetchManager: ViewportPrefetchManager,
     databaseGeneration: StateFlow<Int>
 ) : ViewModel() {
 
@@ -69,6 +71,10 @@ class LibraryViewModel(
 
     val availableFormats: StateFlow<List<String>> = databaseGeneration
         .flatMapLatest { repository.observeAvailableFormats() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val availableGenres: StateFlow<List<String>> = databaseGeneration
+        .flatMapLatest { repository.observeAvailableGenres() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     // 300ms debounced FTS4 search combined with immediate filter & sort changes
@@ -139,7 +145,16 @@ class LibraryViewModel(
         _filterState.update { it.copy(category = category) }
     }
 
+    fun selectGenre(genre: String?) {
+        _filterState.update { it.copy(genre = if (it.genre == genre) null else genre) }
+    }
+
+    fun onVisibleItemsChanged(visibleItems: List<MediaItemEntity>) {
+        viewportPrefetchManager.enqueueVisibleItems(visibleItems)
+    }
+
     fun updateFilters(
+        genre: String?,
         format: String?,
         downloadedOnly: Boolean,
         metadataStatus: MetadataStatus?,
@@ -148,6 +163,7 @@ class LibraryViewModel(
     ) {
         _filterState.update {
             it.copy(
+                genre = genre,
                 format = format,
                 downloadedOnly = downloadedOnly,
                 metadataStatus = metadataStatus,

@@ -27,6 +27,7 @@ class MetadataBatchWorker(
 
     override suspend fun doWork(): Result {
         val folderId = inputData.getString(KEY_FOLDER_ID)
+        val seriesGroupName = inputData.getString(KEY_SERIES_GROUP_NAME)
         val category = inputData.getString(KEY_CATEGORY)?.let { MediaCategory.fromString(it) }
         val format = inputData.getString(KEY_FORMAT)
         val downloadedOnly = inputData.getBoolean(KEY_DOWNLOADED_ONLY, false)
@@ -61,6 +62,7 @@ class MetadataBatchWorker(
                     downloadedOnly = downloadedOnly,
                     folderId = folderId,
                     folderPathPrefix = folderPathPrefix,
+                    seriesGroupName = seriesGroupName,
                     limit = 200
                 )
                 if (batch.isEmpty()) break
@@ -151,6 +153,7 @@ class MetadataBatchWorker(
     companion object {
         const val UNIQUE_WORK_NAME = "driveshelf_metadata_batch"
         const val KEY_FOLDER_ID = "folder_id"
+        const val KEY_SERIES_GROUP_NAME = "series_group_name"
         const val KEY_CATEGORY = "category"
         const val KEY_FORMAT = "format"
         const val KEY_DOWNLOADED_ONLY = "downloaded_only"

@@ -9,6 +9,7 @@ import com.example.data.auth.DriveAuthManager
 import com.example.data.local.dao.MediaItemDao
 import com.example.data.remote.drive.DriveApiService
 import com.example.data.remote.drive.DriveAuthInterceptor
+import com.example.domain.util.CoverUrlOptimizer
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -20,9 +21,11 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
- * Intercepts HTTP 403/404 responses on expired Google Drive thumbnail URLs,
- * refreshes thumbnailLink on demand via files.get(fileId, fields="thumbnailLink")
- * with per-file cooldown and global rate limiting, updates Room, and retries once.
+ * Intercepts:
+ * 1) HTTP 403/404 responses on expired Google Drive thumbnail URLs -> refreshes `thumbnailLink`
+ *    on demand via files.get(fileId, fields="thumbnailLink") with per-file cooldown and retries once.
+ * 2) HTTP errors on upgraded Google Books `zoom=0`/`zoom=2` cover URLs -> automatically falls back
+ *    to `zoom=1` so covers never break on volumes lacking full-size scans.
  */
 class DriveThumbnailRefreshInterceptor(
     private val driveApiProvider: () -> DriveApiService,
@@ -31,6 +34,7 @@ class DriveThumbnailRefreshInterceptor(
 
     companion object {
         const val HEADER_DRIVE_FILE_ID = "X-DriveShelf-FileId"
+        const val HEADER_HIGH_RES = "X-DriveShelf-HighRes"
         private const val REFRESH_MIN_INTERVAL_MS = 600L
         private const val PER_FILE_COOLDOWN_MS = 10L * 60L * 1000L // 10 minutes
     }
@@ -42,9 +46,25 @@ class DriveThumbnailRefreshInterceptor(
     override fun intercept(chain: Interceptor.Chain): Response {
         val original = chain.request()
         val fileId = original.header(HEADER_DRIVE_FILE_ID)
-        val cleanRequest = original.newBuilder().removeHeader(HEADER_DRIVE_FILE_ID).build()
+        val highRes = original.header(HEADER_HIGH_RES) == "1"
+        val cleanRequest = original.newBuilder()
+            .removeHeader(HEADER_DRIVE_FILE_ID)
+            .removeHeader(HEADER_HIGH_RES)
+            .build()
 
         val response = chain.proceed(cleanRequest)
+
+        // Google Books zoom=0 / zoom=2 automatic fallback to zoom=1 on HTTP failure
+        if (!response.isSuccessful) {
+            val fallbackZoomUrl = CoverUrlOptimizer.googleBooksZoomFallback(cleanRequest.url.toString())
+            if (fallbackZoomUrl != null) {
+                response.close()
+                val fallbackRequest = cleanRequest.newBuilder()
+                    .url(fallbackZoomUrl)
+                    .build()
+                return chain.proceed(fallbackRequest)
+            }
+        }
 
         if ((response.code == 403 || response.code == 404) &&
             !fileId.isNullOrBlank() &&
@@ -78,10 +98,11 @@ class DriveThumbnailRefreshInterceptor(
                 }
             }
 
-            if (!freshThumbnailUrl.isNullOrBlank() && freshThumbnailUrl != cleanRequest.url.toString()) {
+            val upgradedFresh = CoverUrlOptimizer.upgrade(freshThumbnailUrl, highRes = highRes)
+            if (!upgradedFresh.isNullOrBlank() && upgradedFresh != cleanRequest.url.toString()) {
                 response.close()
                 val retriedRequest = cleanRequest.newBuilder()
-                    .url(freshThumbnailUrl)
+                    .url(upgradedFresh)
                     .build()
                 return chain.proceed(retriedRequest)
             }

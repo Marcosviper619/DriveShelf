@@ -50,15 +50,16 @@ import coil.size.Size
 import com.example.data.local.entity.MediaItemEntity
 import com.example.data.media.DriveThumbnailRefreshInterceptor
 import com.example.domain.model.MediaCategory
+import com.example.domain.util.CoverUrlOptimizer
 import com.example.domain.util.FilenameParser
 import java.io.File
 import java.util.Locale
 
 /**
  * Memory-safe cover loader:
- * - Grid/List mode: explicit downsampling (260x390) + RGB_565 to prevent OOM across 50,000+ items.
- * - High-res Detail mode: explicit 720x1080 + ARGB_8888.
- * - Sends X-DriveShelf-FileId header so Coil's DriveThumbnailRefreshInterceptor renews expired Drive thumbnails.
+ * - Grid/List mode (`highResolution = false`): CoverUrlOptimizer(=s600/zoom=2/medium), 300x450 + RGB_565 to save RAM.
+ * - Details mode (`highResolution = true`): CoverUrlOptimizer(=s800/zoom=0/super), ARGB_8888 + Size.ORIGINAL without aggressive downscale.
+ * - Sends X-DriveShelf-FileId & X-DriveShelf-HighRes headers for automatic 403 refresh and zoom=1 fallback.
  */
 @Composable
 fun MediaCoverImage(
@@ -67,11 +68,11 @@ fun MediaCoverImage(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val coverModel: Any? = remember(item.localCoverPath, item.remoteCoverUrl, item.thumbnailLink) {
+    val coverModel: Any? = remember(item.localCoverPath, item.remoteCoverUrl, item.thumbnailLink, highResolution) {
         when {
             !item.localCoverPath.isNullOrBlank() && File(item.localCoverPath).exists() -> File(item.localCoverPath)
-            !item.remoteCoverUrl.isNullOrBlank() -> item.remoteCoverUrl
-            !item.thumbnailLink.isNullOrBlank() -> item.thumbnailLink
+            !item.remoteCoverUrl.isNullOrBlank() -> CoverUrlOptimizer.upgrade(item.remoteCoverUrl, highRes = highResolution)
+            !item.thumbnailLink.isNullOrBlank() -> CoverUrlOptimizer.upgrade(item.thumbnailLink, highRes = highResolution)
             else -> null
         }
     }
@@ -89,16 +90,17 @@ fun MediaCoverImage(
 
         if (highResolution) {
             builder
-                .size(Size(720, 1080))
+                .size(Size.ORIGINAL)
                 .bitmapConfig(Bitmap.Config.ARGB_8888)
         } else {
             builder
-                .size(Size(260, 390))
+                .size(Size(300, 450))
                 .bitmapConfig(Bitmap.Config.RGB_565)
         }
 
         if (coverModel is String) {
             builder.addHeader(DriveThumbnailRefreshInterceptor.HEADER_DRIVE_FILE_ID, item.driveFileId)
+            builder.addHeader(DriveThumbnailRefreshInterceptor.HEADER_HIGH_RES, if (highResolution) "1" else "0")
         }
         builder.build()
     }

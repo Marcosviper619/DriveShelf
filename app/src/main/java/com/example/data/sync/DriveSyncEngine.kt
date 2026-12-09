@@ -17,12 +17,15 @@ import com.example.domain.model.MediaCategory
 import com.example.domain.model.MetadataStatus
 import com.example.domain.model.SupportedFormats
 import com.example.domain.util.FilenameParser
+import com.example.domain.util.GenreClassifier
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import retrofit2.HttpException
+import java.text.Normalizer
 import java.time.Instant
+import java.util.Locale
 
 data class SyncProgress(
     val phaseLabel: String,
@@ -56,8 +59,51 @@ class DriveSyncEngine(
 ) {
     companion object {
         const val MAX_PARENTS_PER_BATCH = 15
+        const val COVERS_FOLDER_NAME = "_DriveShelf_Capas"
         private const val PAGE_SIZE = 1000
         private const val MAX_RETRIES = 4
+
+        val IGNORED_FOLDER_NAMES = setOf(
+            "00_lixo_quadrinhos",
+            "todos livros",
+            "wallpapers kindle",
+            "teste calibre",
+            "_driveshelf_capas"
+        )
+
+        private val MAGAZINE_PATH_KEYWORDS = setOf(
+            "REVISTAS",
+            "REVISTA",
+            "MAD",
+            "ALBUNS",
+            "ALMANAQUE",
+            "ALMANAQUES",
+            "EDICAO",
+            "EDICOES"
+        )
+
+        fun isIgnoredFolderName(name: String): Boolean {
+            val normalized = name.trim().lowercase(Locale.ROOT)
+            return normalized in IGNORED_FOLDER_NAMES
+        }
+
+        /**
+         * Classifies any file or folder whose ancestor path contains magazine keywords
+         * (REVISTAS, MAD, ÁLBUNS, ALMANAQUE, EDIÇÃO) as MediaCategory.REVISTAS,
+         * even if its root folder was configured as QUADRINHOS.
+         */
+        fun resolveEffectiveCategory(defaultCategory: MediaCategory, ancestorPath: String): MediaCategory {
+            if (defaultCategory == MediaCategory.REVISTAS) return MediaCategory.REVISTAS
+            val noAccentsUpper = Normalizer.normalize(ancestorPath, Normalizer.Form.NFD)
+                .replace(Regex("\\p{Mn}+"), "")
+                .uppercase(Locale.ROOT)
+            val tokens = noAccentsUpper.split(Regex("[^A-Z0-9]+")).filter { it.isNotBlank() }
+            return if (tokens.any { it in MAGAZINE_PATH_KEYWORDS }) {
+                MediaCategory.REVISTAS
+            } else {
+                defaultCategory
+            }
+        }
     }
 
     suspend fun sync(
@@ -141,6 +187,13 @@ class DriveSyncEngine(
             false
         }
 
+        // 3. Index custom thumbnails from `_DriveShelf_Capas` folder if present in user's Drive
+        syncDriveShelfCoversFolder(
+            foldersScanned = totalFoldersScanned,
+            filesIndexed = totalFilesIndexed,
+            onProgress = onProgress
+        )
+
         onProgress(SyncProgress("Atualizando contadores…", totalFoldersScanned, totalFilesIndexed))
         mediaItemDao.recalculateFolderItemCounts()
         settingsRepository.setLastSyncTimestamp(System.currentTimeMillis())
@@ -150,6 +203,84 @@ class DriveSyncEngine(
             filesIndexed = totalFilesIndexed,
             wasDeltaSync = ranDeltaSync
         )
+    }
+
+    /**
+     * Scans the optional `_DriveShelf_Capas` folder in Google Drive and links each
+     * `<driveFileId>.jpg` (or .jpeg/.png/.webp) directly to the matching MediaItemEntity.
+     * Uses Drive API media download URLs authenticated by DriveAuthInterceptor so covers
+     * load instantly for .mobi, .cbz, .cbr, and .pdf without expiring 403 thumbnail links.
+     */
+    private suspend fun syncDriveShelfCoversFolder(
+        foldersScanned: Int,
+        filesIndexed: Int,
+        onProgress: suspend (SyncProgress) -> Unit
+    ) {
+        val coversFolderQuery =
+            "name = '$COVERS_FOLDER_NAME' and mimeType = '${DriveApiService.FOLDER_MIME_TYPE}' and trashed = false"
+        val coversFolders = runCatching {
+            executeWithBackoff {
+                driveApi.listFiles(
+                    query = coversFolderQuery,
+                    pageSize = 10,
+                    fields = "files(id, name)"
+                )
+            }.files
+        }.getOrElse { emptyList() }
+
+        if (coversFolders.isEmpty()) return
+
+        onProgress(SyncProgress("Vinculando capas de $COVERS_FOLDER_NAME…", foldersScanned, filesIndexed))
+
+        val folderIds = coversFolders.map { it.id }.take(MAX_PARENTS_PER_BATCH)
+        val query = buildParentsOrClause(folderIds) +
+            " and mimeType != '${DriveApiService.FOLDER_MIME_TYPE}' and trashed = false"
+
+        var pageToken: String? = null
+        var linkedCount = 0
+
+        do {
+            currentCoroutineContext().ensureActive()
+            val response = runCatching {
+                executeWithBackoff {
+                    driveApi.listFiles(
+                        query = query,
+                        pageSize = PAGE_SIZE,
+                        pageToken = pageToken,
+                        fields = "nextPageToken, files(id, name, thumbnailLink)"
+                    )
+                }
+            }.getOrNull() ?: break
+
+            val mappings = response.files.mapNotNull { coverFile ->
+                val lowerName = coverFile.name.lowercase()
+                val isImage = lowerName.endsWith(".jpg") ||
+                    lowerName.endsWith(".jpeg") ||
+                    lowerName.endsWith(".png") ||
+                    lowerName.endsWith(".webp")
+                if (!isImage) return@mapNotNull null
+
+                val targetDriveFileId = coverFile.name.substringBeforeLast('.').trim()
+                if (targetDriveFileId.length < 10) return@mapNotNull null
+
+                val coverUrl = "https://www.googleapis.com/drive/v3/files/${coverFile.id}?alt=media"
+                targetDriveFileId to coverUrl
+            }
+
+            if (mappings.isNotEmpty()) {
+                mediaItemDao.updateThumbnailLinksChunked(mappings)
+                linkedCount += mappings.size
+                onProgress(
+                    SyncProgress(
+                        phaseLabel = "Capas vinculadas ($linkedCount)…",
+                        foldersScanned = foldersScanned,
+                        filesIndexed = filesIndexed
+                    )
+                )
+            }
+
+            pageToken = response.nextPageToken
+        } while (!pageToken.isNullOrBlank())
     }
 
     private suspend fun scanRootFolder(
@@ -218,6 +349,7 @@ class DriveSyncEngine(
                     val discoveredSeries = mutableListOf<SeriesEntity>()
 
                     for (dto in response.files) {
+                        if (isIgnoredFolderName(dto.name)) continue
                         val parentId = dto.parents?.firstOrNull { folderMap.containsKey(it) }
                             ?: dto.parents?.firstOrNull()
                             ?: root.driveFolderId
@@ -228,7 +360,8 @@ class DriveSyncEngine(
                             "${root.name}/${dto.name}"
                         }
 
-                        val seriesId = if (root.category == MediaCategory.QUADRINHOS || root.category == MediaCategory.REVISTAS) {
+                        val effectiveCategory = resolveEffectiveCategory(root.category, fullPath)
+                        val seriesId = if (effectiveCategory == MediaCategory.QUADRINHOS || effectiveCategory == MediaCategory.REVISTAS) {
                             "series_${dto.id}"
                         } else {
                             null
@@ -240,7 +373,7 @@ class DriveSyncEngine(
                             rootFolderId = root.driveFolderId,
                             name = dto.name,
                             fullPath = fullPath,
-                            category = root.category,
+                            category = effectiveCategory,
                             seriesId = seriesId
                         )
                         if (!folderMap.containsKey(dto.id)) {
@@ -255,8 +388,8 @@ class DriveSyncEngine(
                                     seriesId = seriesId,
                                     folderId = dto.id,
                                     title = FilenameParser.cleanSeriesName(dto.name),
-                                    category = root.category,
-                                    metadataStatus = if (root.category == MediaCategory.REVISTAS) {
+                                    category = effectiveCategory,
+                                    metadataStatus = if (effectiveCategory == MediaCategory.REVISTAS) {
                                         MetadataStatus.FOUND
                                     } else {
                                         MetadataStatus.PENDING
@@ -435,7 +568,10 @@ class DriveSyncEngine(
                 val root = rootsById[matchedParent.rootFolderId] ?: continue
 
                 if (file.mimeType == DriveApiService.FOLDER_MIME_TYPE) {
-                    val seriesId = if (root.category == MediaCategory.QUADRINHOS || root.category == MediaCategory.REVISTAS) {
+                    if (isIgnoredFolderName(file.name)) continue
+                    val fullPath = "${matchedParent.fullPath}/${file.name}"
+                    val effectiveCategory = resolveEffectiveCategory(root.category, fullPath)
+                    val seriesId = if (effectiveCategory == MediaCategory.QUADRINHOS || effectiveCategory == MediaCategory.REVISTAS) {
                         "series_${file.id}"
                     } else {
                         null
@@ -445,8 +581,8 @@ class DriveSyncEngine(
                         parentFolderId = matchedParent.folderId,
                         rootFolderId = root.driveFolderId,
                         name = file.name,
-                        fullPath = "${matchedParent.fullPath}/${file.name}",
-                        category = root.category,
+                        fullPath = fullPath,
+                        category = effectiveCategory,
                         seriesId = seriesId
                     )
                     folderMap[file.id] = folder
@@ -459,8 +595,8 @@ class DriveSyncEngine(
                                 seriesId = seriesId,
                                 folderId = file.id,
                                 title = FilenameParser.cleanSeriesName(file.name),
-                                category = root.category,
-                                metadataStatus = if (root.category == MediaCategory.REVISTAS) {
+                                category = effectiveCategory,
+                                metadataStatus = if (effectiveCategory == MediaCategory.REVISTAS) {
                                     MetadataStatus.FOUND
                                 } else {
                                     MetadataStatus.PENDING
@@ -512,13 +648,30 @@ class DriveSyncEngine(
             ?: dto.parents?.firstOrNull()
             ?: fallbackRoot.driveFolderId
         val parentFolder = folderMap[parentId]
-        val drivePath = if (parentFolder != null) {
-            "${parentFolder.fullPath}/${dto.name}"
+        val isSubfolder = parentFolder != null && parentFolder.folderId != fallbackRoot.driveFolderId
+        val parentFolderName = if (isSubfolder) parentFolder?.name else null
+        val grandParentFolder = parentFolder?.parentFolderId?.let { folderMap[it] }
+        val grandParentFolderName = if (grandParentFolder != null && grandParentFolder.folderId != fallbackRoot.driveFolderId) {
+            grandParentFolder.name
         } else {
-            "${fallbackRoot.name}/${dto.name}"
+            null
         }
+        val ancestorPath = parentFolder?.fullPath ?: fallbackRoot.name
+        val drivePath = "$ancestorPath/${dto.name}"
 
-        val parsed = FilenameParser.parse(dto.name)
+        val baseCategory = parentFolder?.category ?: fallbackRoot.category
+        val category = resolveEffectiveCategory(baseCategory, ancestorPath)
+        val parsed = FilenameParser.parse(
+            rawFileName = dto.name,
+            parentFolderName = parentFolderName,
+            grandParentFolderName = grandParentFolderName
+        )
+        val normalizedGenre = GenreClassifier.classify(
+            apiGenres = "",
+            drivePath = drivePath,
+            title = parsed.cleanTitle,
+            category = category
+        )
         val modifiedEpochMs = dto.modifiedTime?.let {
             runCatching { Instant.parse(it).toEpochMilli() }.getOrNull()
         } ?: 0L
@@ -530,10 +683,12 @@ class DriveSyncEngine(
             authors = parsed.author,
             issueNumber = parsed.issueNumber,
             publishedYear = parsed.year,
-            category = parentFolder?.category ?: fallbackRoot.category,
+            category = category,
             rootFolderId = parentFolder?.rootFolderId ?: fallbackRoot.driveFolderId,
             parentFolderId = parentId,
             seriesId = parentFolder?.seriesId,
+            seriesGroupName = parsed.seriesGroupName,
+            normalizedGenre = normalizedGenre,
             drivePath = drivePath,
             mimeType = dto.mimeType.ifBlank { SupportedFormats.mimeTypeForExtension(ext) },
             extension = ext,

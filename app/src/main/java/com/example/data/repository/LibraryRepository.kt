@@ -13,6 +13,7 @@ import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.example.data.local.DriveShelfDatabase
 import com.example.data.local.SettingsRepository
+import com.example.data.local.dao.GroupedSeriesSummary
 import com.example.data.local.dao.MediaItemDao
 import com.example.data.local.entity.FolderEntity
 import com.example.data.local.entity.MediaItemEntity
@@ -73,6 +74,16 @@ class LibraryRepository(
         ).flow
     }
 
+    fun observeSeriesGroupItemsPaged(seriesGroupName: String): Flow<PagingData<MediaItemEntity>> {
+        return Pager(
+            config = MANDATORY_PAGING_CONFIG,
+            pagingSourceFactory = { db.mediaItemDao().getItemsBySeriesGroupPaging(seriesGroupName) }
+        ).flow
+    }
+
+    fun observeGroupedSeries(category: MediaCategory? = null): Flow<List<GroupedSeriesSummary>> =
+        db.mediaItemDao().observeGroupedSeries(category)
+
     fun observeItem(driveFileId: String): Flow<MediaItemEntity?> =
         db.mediaItemDao().observeByDriveFileId(driveFileId)
 
@@ -84,6 +95,9 @@ class LibraryRepository(
 
     fun observeAvailableFormats(): Flow<List<String>> =
         db.mediaItemDao().observeAvailableFormats()
+
+    fun observeAvailableGenres(): Flow<List<String>> =
+        db.mediaItemDao().observeAvailableGenres()
 
     fun observeRootFolders(): Flow<List<RootFolderEntity>> =
         db.rootFolderDao().observeAll()
@@ -169,6 +183,7 @@ class LibraryRepository(
     suspend fun enqueueMetadataBatch(
         scopeLabel: String,
         folderId: String? = null,
+        seriesGroupName: String? = null,
         category: MediaCategory? = null,
         format: String? = null,
         downloadedOnly: Boolean = false
@@ -184,6 +199,7 @@ class LibraryRepository(
                 workDataOf(
                     MetadataBatchWorker.KEY_SCOPE_LABEL to scopeLabel,
                     MetadataBatchWorker.KEY_FOLDER_ID to folderId,
+                    MetadataBatchWorker.KEY_SERIES_GROUP_NAME to seriesGroupName,
                     MetadataBatchWorker.KEY_CATEGORY to category?.name,
                     MetadataBatchWorker.KEY_FORMAT to format,
                     MetadataBatchWorker.KEY_DOWNLOADED_ONLY to downloadedOnly
@@ -236,8 +252,15 @@ class LibraryRepository(
 
     // ---- On-Demand & Manual Metadata ----
 
-    suspend fun enrichItemOnDemand(item: MediaItemEntity, force: Boolean = false): Boolean =
-        metadataEnricher.enrichSingleItem(item, force)
+    suspend fun enrichItemOnDemand(
+        item: MediaItemEntity,
+        force: Boolean = false,
+        respectRateLimit: Boolean = false
+    ): Boolean = metadataEnricher.enrichSingleItem(
+        item = item,
+        force = force,
+        respectRateLimit = respectRateLimit
+    )
 
     suspend fun searchManualMetadata(query: String, category: MediaCategory): List<MetadataCandidate> =
         metadataEnricher.searchManualCandidates(query, category)

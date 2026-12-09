@@ -62,9 +62,15 @@ enum class SortOption(val displayName: String) {
     SIZE_DESC("Maior tamanho")
 }
 
+enum class FoldersViewMode(val displayName: String) {
+    FOLDER_TREE("Árvore de Pastas"),
+    GROUPED_SERIES("Séries Agrupadas")
+}
+
 data class LibraryFilterState(
     val searchQuery: String = "",
     val category: MediaCategory? = null,
+    val genre: String? = null,
     val format: String? = null,
     val downloadedOnly: Boolean = false,
     val metadataStatus: MetadataStatus? = null,
@@ -73,6 +79,7 @@ data class LibraryFilterState(
 ) {
     val activeFilterCount: Int
         get() = listOf(
+            genre != null,
             format != null,
             downloadedOnly,
             metadataStatus != null,

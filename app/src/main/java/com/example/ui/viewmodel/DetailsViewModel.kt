@@ -109,7 +109,11 @@ class DetailsViewModel(
     private suspend fun runEnrich(target: MediaItemEntity, force: Boolean) {
         _isEnrichingOnDemand.value = true
         try {
-            val found = repository.enrichItemOnDemand(target, force = force)
+            val found = repository.enrichItemOnDemand(
+                item = target,
+                force = force,
+                respectRateLimit = false
+            )
             if (force) {
                 _snackbarMessage.value = if (found) {
                     "Metadados atualizados com sucesso."

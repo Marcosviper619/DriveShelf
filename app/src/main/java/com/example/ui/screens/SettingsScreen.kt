@@ -438,11 +438,31 @@ fun SettingsScreen(
                 }
 
                 // 5. Metadata API Keys & Rate Limit
+                val hasEmbeddedGoogleBooksKey = BuildConfig.GOOGLE_BOOKS_API_KEY.trim().trim('"')
+                    .let { it.isNotBlank() && !it.equals("UNSET", ignoreCase = true) }
+                val hasEmbeddedComicVineKey = BuildConfig.COMIC_VINE_API_KEY.trim().trim('"')
+                    .let { it.isNotBlank() && !it.equals("UNSET", ignoreCase = true) }
+
                 SettingsSectionCard(title = "Motor de Metadados e Cotas") {
                     OutlinedTextField(
                         value = googleBooksKey,
                         onValueChange = { googleBooksKey = it },
                         label = { Text("Google Books API Key (opcional)") },
+                        placeholder = {
+                            if (hasEmbeddedGoogleBooksKey) {
+                                Text("Chave embutida ativa (opcional sobrescrever)")
+                            }
+                        },
+                        supportingText = {
+                            Text(
+                                text = when {
+                                    googleBooksKey.isNotBlank() -> "Usando chave manual sobrescrita"
+                                    hasEmbeddedGoogleBooksKey -> "Chave embutida ativa (opcional sobrescrever)"
+                                    else -> "Sem chave configurada (cota pública padrão)"
+                                },
+                                color = if (googleBooksKey.isNotBlank() || hasEmbeddedGoogleBooksKey) cs.tertiary else cs.onSurfaceVariant
+                            )
+                        },
                         leadingIcon = { Icon(Icons.Filled.Key, contentDescription = null) },
                         visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
@@ -454,6 +474,21 @@ fun SettingsScreen(
                         value = comicVineKey,
                         onValueChange = { comicVineKey = it },
                         label = { Text("Comic Vine API Key (gratuita, p/ Quadrinhos)") },
+                        placeholder = {
+                            if (hasEmbeddedComicVineKey) {
+                                Text("Chave embutida ativa (opcional sobrescrever)")
+                            }
+                        },
+                        supportingText = {
+                            Text(
+                                text = when {
+                                    comicVineKey.isNotBlank() -> "Usando chave manual sobrescrita"
+                                    hasEmbeddedComicVineKey -> "Chave embutida ativa (opcional sobrescrever)"
+                                    else -> "Opcional — melhora sinopses e capas de HQs"
+                                },
+                                color = if (comicVineKey.isNotBlank() || hasEmbeddedComicVineKey) cs.tertiary else cs.onSurfaceVariant
+                            )
+                        },
                         leadingIcon = { Icon(Icons.Filled.Key, contentDescription = null) },
                         visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
@@ -473,7 +508,7 @@ fun SettingsScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text("Intervalo de rate-limit", style = MaterialTheme.typography.bodyMedium)
+                            Text("Intervalo de rate-limit (filas/lote)", style = MaterialTheme.typography.bodyMedium)
                             Text(
                                 text = String.format(Locale.getDefault(), "%.1f s / req", rateLimitSlider),
                                 style = MaterialTheme.typography.labelMedium,

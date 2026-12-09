@@ -184,6 +184,16 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
+      - name: Create temporary .env from GitHub Secrets
+        env:
+          GOOGLE_BOOKS_API_KEY: ${{ secrets.GOOGLE_BOOKS_API_KEY }}
+          COMIC_VINE_API_KEY: ${{ secrets.COMIC_VINE_API_KEY }}
+        run: |
+          cat <<EOF > .env
+          GOOGLE_BOOKS_API_KEY=${GOOGLE_BOOKS_API_KEY:-UNSET}
+          COMIC_VINE_API_KEY=${COMIC_VINE_API_KEY:-UNSET}
+          EOF
+
       - name: Assemble Debug APK (with embedded whats_new.json and CI versionCode)
         env:
           GITHUB_RUN_NUMBER: ${{ github.run_number }}
@@ -215,6 +225,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG_NAME: v1.0.${{ github.run_number }}
         run: |
+          gh release delete "$TAG_NAME" --yes --cleanup-tag || true
           gh release create "$TAG_NAME" \
             DriveShelf.apk \
             version.json \

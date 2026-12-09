@@ -19,7 +19,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ViewList
@@ -51,11 +53,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -80,9 +84,12 @@ import com.example.ui.components.MediaGridCard
 import com.example.ui.components.MetadataBatchBanner
 import com.example.ui.components.SyncProgressBanner
 import com.example.ui.viewmodel.LibraryViewModel
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, FlowPreview::class)
 @Composable
 fun LibraryScreen(
     viewModel: LibraryViewModel,
@@ -94,6 +101,7 @@ fun LibraryScreen(
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val stats by viewModel.stats.collectAsStateWithLifecycle()
     val availableFormats by viewModel.availableFormats.collectAsStateWithLifecycle()
+    val availableGenres by viewModel.availableGenres.collectAsStateWithLifecycle()
     val syncBanner by viewModel.syncBanner.collectAsStateWithLifecycle()
     val metadataBanner by viewModel.metadataBatchBanner.collectAsStateWithLifecycle()
     val pagedItems = viewModel.pagedItems.collectAsLazyPagingItems()
@@ -287,6 +295,31 @@ fun LibraryScreen(
             }
         }
 
+        // Quick Genre / Subcategory Filter Chips
+        if (availableGenres.isNotEmpty()) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                item {
+                    FilterChip(
+                        selected = filter.genre == null,
+                        onClick = { viewModel.selectGenre(null) },
+                        label = { Text("Todos os gêneros") },
+                        modifier = Modifier.testTag("chip_genre_all")
+                    )
+                }
+                items(availableGenres, key = { "genre_$it" }) { genre ->
+                    FilterChip(
+                        selected = filter.genre == genre,
+                        onClick = { viewModel.selectGenre(genre) },
+                        label = { Text(genre) },
+                        modifier = Modifier.testTag("chip_genre_${genre.lowercase(Locale.ROOT)}")
+                    )
+                }
+            }
+        }
+
         // Live background job banners
         SyncProgressBanner(state = syncBanner, onCancel = viewModel::cancelSync)
         MetadataBatchBanner(
@@ -318,7 +351,23 @@ fun LibraryScreen(
             ) { mode ->
                 when (mode) {
                     LibraryViewMode.GRID_3 -> {
+                        val gridState = rememberLazyGridState()
+                        LaunchedEffect(gridState, pagedItems.itemCount) {
+                            snapshotFlow {
+                                gridState.layoutInfo.visibleItemsInfo.map { it.index }
+                            }
+                                .distinctUntilChanged()
+                                .debounce(400L)
+                                .collect { indices ->
+                                    val visible = indices.mapNotNull { idx ->
+                                        if (idx in 0 until pagedItems.itemCount) pagedItems.peek(idx) else null
+                                    }
+                                    viewModel.onVisibleItemsChanged(visible)
+                                }
+                        }
+
                         LazyVerticalGrid(
+                            state = gridState,
                             columns = GridCells.Fixed(3),
                             contentPadding = PaddingValues(12.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -344,7 +393,23 @@ fun LibraryScreen(
                     }
 
                     LibraryViewMode.GRID_2 -> {
+                        val gridState = rememberLazyGridState()
+                        LaunchedEffect(gridState, pagedItems.itemCount) {
+                            snapshotFlow {
+                                gridState.layoutInfo.visibleItemsInfo.map { it.index }
+                            }
+                                .distinctUntilChanged()
+                                .debounce(400L)
+                                .collect { indices ->
+                                    val visible = indices.mapNotNull { idx ->
+                                        if (idx in 0 until pagedItems.itemCount) pagedItems.peek(idx) else null
+                                    }
+                                    viewModel.onVisibleItemsChanged(visible)
+                                }
+                        }
+
                         LazyVerticalGrid(
+                            state = gridState,
                             columns = GridCells.Fixed(2),
                             contentPadding = PaddingValues(16.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -370,7 +435,23 @@ fun LibraryScreen(
                     }
 
                     LibraryViewMode.LIST -> {
+                        val listState = rememberLazyListState()
+                        LaunchedEffect(listState, pagedItems.itemCount) {
+                            snapshotFlow {
+                                listState.layoutInfo.visibleItemsInfo.map { it.index }
+                            }
+                                .distinctUntilChanged()
+                                .debounce(400L)
+                                .collect { indices ->
+                                    val visible = indices.mapNotNull { idx ->
+                                        if (idx in 0 until pagedItems.itemCount) pagedItems.peek(idx) else null
+                                    }
+                                    viewModel.onVisibleItemsChanged(visible)
+                                }
+                        }
+
                         LazyColumn(
+                            state = listState,
                             contentPadding = PaddingValues(16.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier
@@ -400,9 +481,10 @@ fun LibraryScreen(
         LibraryFilterBottomSheet(
             currentFilter = filter,
             availableFormats = availableFormats,
+            availableGenres = availableGenres,
             onDismiss = { showFilterSheet = false },
-            onApply = { fmt, dlOnly, status, minRating, sort ->
-                viewModel.updateFilters(fmt, dlOnly, status, minRating, sort)
+            onApply = { genre, fmt, dlOnly, status, minRating, sort ->
+                viewModel.updateFilters(genre, fmt, dlOnly, status, minRating, sort)
                 showFilterSheet = false
             },
             onReset = {
@@ -494,12 +576,14 @@ private fun LibraryEmptyState(
 private fun LibraryFilterBottomSheet(
     currentFilter: LibraryFilterState,
     availableFormats: List<String>,
+    availableGenres: List<String>,
     onDismiss: () -> Unit,
-    onApply: (String?, Boolean, MetadataStatus?, Float, SortOption) -> Unit,
+    onApply: (String?, String?, Boolean, MetadataStatus?, Float, SortOption) -> Unit,
     onReset: () -> Unit,
     onEnrichFilteredBatch: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var genre by remember { mutableStateOf(currentFilter.genre) }
     var format by remember { mutableStateOf(currentFilter.format) }
     var downloadedOnly by remember { mutableStateOf(currentFilter.downloadedOnly) }
     var metadataStatus by remember { mutableStateOf(currentFilter.metadataStatus) }
@@ -541,6 +625,27 @@ private fun LibraryFilterBottomSheet(
                         label = { Text(option.displayName) },
                         modifier = Modifier.testTag("sort_${option.name.lowercase()}")
                     )
+                }
+            }
+
+            // Genre / Subcategory filter
+            if (availableGenres.isNotEmpty()) {
+                Text("Gênero / Subcategoria", style = MaterialTheme.typography.titleSmall)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        FilterChip(
+                            selected = genre == null,
+                            onClick = { genre = null },
+                            label = { Text("Todos") }
+                        )
+                    }
+                    items(availableGenres) { g ->
+                        FilterChip(
+                            selected = genre == g,
+                            onClick = { genre = if (genre == g) null else g },
+                            label = { Text(g) }
+                        )
+                    }
                 }
             }
 
@@ -638,7 +743,7 @@ private fun LibraryFilterBottomSheet(
             }
 
             Button(
-                onClick = { onApply(format, downloadedOnly, metadataStatus, minRating, sortOption) },
+                onClick = { onApply(genre, format, downloadedOnly, metadataStatus, minRating, sortOption) },
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("apply_filters_button")

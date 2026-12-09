@@ -17,11 +17,13 @@ class DriveShelfViewModelFactory(
             modelClass.isAssignableFrom(LibraryViewModel::class.java) -> LibraryViewModel(
                 repository = container.libraryRepository,
                 settingsRepository = container.settingsRepository,
+                viewportPrefetchManager = container.viewportPrefetchManager,
                 databaseGeneration = container.databaseGeneration
             ) as T
 
             modelClass.isAssignableFrom(FoldersViewModel::class.java) -> FoldersViewModel(
                 repository = container.libraryRepository,
+                viewportPrefetchManager = container.viewportPrefetchManager,
                 databaseGeneration = container.databaseGeneration
             ) as T
 

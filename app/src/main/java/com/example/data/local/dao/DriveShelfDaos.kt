@@ -34,12 +34,25 @@ data class DriveFileSyncPayload(
     val rootFolderId: String,
     val parentFolderId: String,
     val seriesId: String?,
+    val seriesGroupName: String,
+    val normalizedGenre: String,
     val drivePath: String,
     val mimeType: String,
     val extension: String,
     val fileSizeBytes: Long,
     val modifiedTime: Long,
     val thumbnailLink: String?
+)
+
+data class GroupedSeriesSummary(
+    val seriesGroupName: String,
+    val category: MediaCategory,
+    val itemCount: Int,
+    val sampleDriveFileId: String,
+    val sampleLocalCoverPath: String?,
+    val sampleRemoteCoverUrl: String?,
+    val sampleThumbnailLink: String?,
+    val averageRating: Float?
 )
 
 @Dao
@@ -60,6 +73,38 @@ interface MediaItemDao {
     @Query("SELECT * FROM media_items WHERE parentFolderId = :folderId ORDER BY displayTitle COLLATE NOCASE ASC")
     fun getItemsInFolderPaging(folderId: String): PagingSource<Int, MediaItemEntity>
 
+    @Query("SELECT * FROM media_items WHERE seriesGroupName = :seriesGroupName ORDER BY displayTitle COLLATE NOCASE ASC")
+    fun getItemsBySeriesGroupPaging(seriesGroupName: String): PagingSource<Int, MediaItemEntity>
+
+    @Query(
+        """
+        SELECT
+            m.seriesGroupName AS seriesGroupName,
+            m.category AS category,
+            COUNT(*) AS itemCount,
+            MIN(m.driveFileId) AS sampleDriveFileId,
+            (SELECT s.localCoverPath FROM media_items s
+             WHERE s.seriesGroupName = m.seriesGroupName
+               AND s.localCoverPath IS NOT NULL AND s.localCoverPath != ''
+             ORDER BY s.displayTitle COLLATE NOCASE ASC LIMIT 1) AS sampleLocalCoverPath,
+            (SELECT s.remoteCoverUrl FROM media_items s
+             WHERE s.seriesGroupName = m.seriesGroupName
+               AND s.remoteCoverUrl IS NOT NULL AND s.remoteCoverUrl != ''
+             ORDER BY s.displayTitle COLLATE NOCASE ASC LIMIT 1) AS sampleRemoteCoverUrl,
+            (SELECT s.thumbnailLink FROM media_items s
+             WHERE s.seriesGroupName = m.seriesGroupName
+               AND s.thumbnailLink IS NOT NULL AND s.thumbnailLink != ''
+             ORDER BY s.displayTitle COLLATE NOCASE ASC LIMIT 1) AS sampleThumbnailLink,
+            AVG(m.averageRating) AS averageRating
+        FROM media_items m
+        WHERE m.seriesGroupName != ''
+          AND (:category IS NULL OR m.category = :category)
+        GROUP BY m.seriesGroupName
+        ORDER BY itemCount DESC, m.seriesGroupName COLLATE NOCASE ASC
+        """
+    )
+    fun observeGroupedSeries(category: MediaCategory?): Flow<List<GroupedSeriesSummary>>
+
     @Query("SELECT * FROM media_items WHERE parentFolderId = :folderId AND metadataStatus = 'PENDING' ORDER BY displayTitle COLLATE NOCASE ASC LIMIT :limit")
     suspend fun getPendingItemsInFolder(folderId: String, limit: Int = 500): List<MediaItemEntity>
 
@@ -71,6 +116,7 @@ interface MediaItemDao {
           AND (:format IS NULL OR extension = :format)
           AND (:downloadedOnly = 0 OR isDownloaded = 1)
           AND (:folderId IS NULL OR parentFolderId = :folderId OR drivePath LIKE :folderPathPrefix)
+          AND (:seriesGroupName IS NULL OR seriesGroupName = :seriesGroupName)
         ORDER BY category ASC, parentFolderId ASC, displayTitle COLLATE NOCASE ASC
         LIMIT :limit
         """
@@ -81,6 +127,7 @@ interface MediaItemDao {
         downloadedOnly: Boolean,
         folderId: String?,
         folderPathPrefix: String?,
+        seriesGroupName: String? = null,
         limit: Int = 500
     ): List<MediaItemEntity>
 
@@ -91,8 +138,11 @@ interface MediaItemDao {
         """
         UPDATE media_items SET
             fileName = :fileName,
+            displayTitle = CASE WHEN metadataStatus = 'PENDING' THEN :displayTitle ELSE displayTitle END,
             parentFolderId = :parentFolderId,
             seriesId = :seriesId,
+            seriesGroupName = :seriesGroupName,
+            normalizedGenre = CASE WHEN normalizedGenre = '' THEN :normalizedGenre ELSE normalizedGenre END,
             rootFolderId = :rootFolderId,
             category = :category,
             drivePath = :drivePath,
@@ -107,8 +157,11 @@ interface MediaItemDao {
     suspend fun updateDriveFields(
         driveFileId: String,
         fileName: String,
+        displayTitle: String,
         parentFolderId: String,
         seriesId: String?,
+        seriesGroupName: String,
+        normalizedGenre: String,
         rootFolderId: String,
         category: MediaCategory,
         drivePath: String,
@@ -138,6 +191,8 @@ interface MediaItemDao {
                     rootFolderId = p.rootFolderId,
                     parentFolderId = p.parentFolderId,
                     seriesId = p.seriesId,
+                    seriesGroupName = p.seriesGroupName,
+                    normalizedGenre = p.normalizedGenre,
                     drivePath = p.drivePath,
                     mimeType = p.mimeType,
                     extension = p.extension,
@@ -153,8 +208,11 @@ interface MediaItemDao {
                     updateDriveFields(
                         driveFileId = p.driveFileId,
                         fileName = p.fileName,
+                        displayTitle = p.displayTitle,
                         parentFolderId = p.parentFolderId,
                         seriesId = p.seriesId,
+                        seriesGroupName = p.seriesGroupName,
+                        normalizedGenre = p.normalizedGenre,
                         rootFolderId = p.rootFolderId,
                         category = p.category,
                         drivePath = p.drivePath,
@@ -171,6 +229,18 @@ interface MediaItemDao {
 
     @Query("UPDATE media_items SET thumbnailLink = :thumbnailLink WHERE driveFileId = :driveFileId")
     suspend fun updateThumbnailLink(driveFileId: String, thumbnailLink: String?)
+
+    /**
+     * Links custom thumbnails from the user's `_DriveShelf_Capas` folder in chunked(500) transactions.
+     */
+    @Transaction
+    suspend fun updateThumbnailLinksChunked(entries: List<Pair<String, String>>) {
+        entries.chunked(500).forEach { chunk ->
+            chunk.forEach { (driveFileId, thumbnailUrl) ->
+                updateThumbnailLink(driveFileId = driveFileId, thumbnailLink = thumbnailUrl)
+            }
+        }
+    }
 
     @Query("UPDATE media_items SET localCoverPath = :localCoverPath WHERE driveFileId = :driveFileId")
     suspend fun updateLocalCoverPath(driveFileId: String, localCoverPath: String?)
@@ -198,12 +268,14 @@ interface MediaItemDao {
             authors = :authors,
             synopsis = :synopsis,
             genres = :genres,
+            normalizedGenre = CASE WHEN :normalizedGenre != '' THEN :normalizedGenre ELSE normalizedGenre END,
             publisher = :publisher,
             publishedYear = :publishedYear,
             averageRating = :averageRating,
             ratingsCount = :ratingsCount,
             remoteCoverUrl = COALESCE(:remoteCoverUrl, remoteCoverUrl),
-            metadataStatus = :status
+            metadataStatus = :status,
+            metadataLastAttemptAt = :attemptAt
         WHERE driveFileId = :driveFileId
         """
     )
@@ -213,12 +285,14 @@ interface MediaItemDao {
         authors: String,
         synopsis: String,
         genres: String,
+        normalizedGenre: String,
         publisher: String,
         publishedYear: Int?,
         averageRating: Float?,
         ratingsCount: Int,
         remoteCoverUrl: String?,
-        status: MetadataStatus
+        status: MetadataStatus,
+        attemptAt: Long = System.currentTimeMillis()
     )
 
     @Query(
@@ -226,10 +300,12 @@ interface MediaItemDao {
         UPDATE media_items SET
             synopsis = :synopsis,
             genres = :genres,
+            normalizedGenre = CASE WHEN :normalizedGenre != '' THEN :normalizedGenre ELSE normalizedGenre END,
             publisher = :publisher,
             averageRating = :averageRating,
             ratingsCount = :ratingsCount,
-            metadataStatus = :status
+            metadataStatus = :status,
+            metadataLastAttemptAt = :attemptAt
         WHERE seriesId = :seriesId AND metadataStatus != 'MANUAL'
         """
     )
@@ -237,14 +313,64 @@ interface MediaItemDao {
         seriesId: String,
         synopsis: String,
         genres: String,
+        normalizedGenre: String,
         publisher: String,
         averageRating: Float?,
         ratingsCount: Int,
-        status: MetadataStatus
+        status: MetadataStatus,
+        attemptAt: Long = System.currentTimeMillis()
     )
 
-    @Query("UPDATE media_items SET metadataStatus = :status WHERE driveFileId = :driveFileId")
-    suspend fun updateMetadataStatus(driveFileId: String, status: MetadataStatus)
+    @Query(
+        """
+        UPDATE media_items SET
+            synopsis = :synopsis,
+            genres = :genres,
+            normalizedGenre = CASE WHEN :normalizedGenre != '' THEN :normalizedGenre ELSE normalizedGenre END,
+            publisher = :publisher,
+            averageRating = COALESCE(:averageRating, averageRating),
+            ratingsCount = CASE WHEN :ratingsCount > 0 THEN :ratingsCount ELSE ratingsCount END,
+            metadataStatus = :status,
+            metadataLastAttemptAt = :attemptAt
+        WHERE seriesGroupName = :seriesGroupName
+          AND seriesGroupName != ''
+          AND metadataStatus != 'MANUAL'
+        """
+    )
+    suspend fun applySeriesGroupMetadata(
+        seriesGroupName: String,
+        synopsis: String,
+        genres: String,
+        normalizedGenre: String,
+        publisher: String,
+        averageRating: Float?,
+        ratingsCount: Int,
+        status: MetadataStatus,
+        attemptAt: Long = System.currentTimeMillis()
+    )
+
+    @Query(
+        """
+        SELECT * FROM media_items
+        WHERE seriesGroupName = :seriesGroupName
+          AND seriesGroupName != ''
+          AND driveFileId != :excludeDriveFileId
+          AND metadataStatus IN ('FOUND', 'MANUAL')
+          AND synopsis != ''
+        LIMIT 1
+        """
+    )
+    suspend fun findCachedSeriesSibling(
+        seriesGroupName: String,
+        excludeDriveFileId: String
+    ): MediaItemEntity?
+
+    @Query("UPDATE media_items SET metadataStatus = :status, metadataLastAttemptAt = :attemptAt WHERE driveFileId = :driveFileId")
+    suspend fun updateMetadataStatus(
+        driveFileId: String,
+        status: MetadataStatus,
+        attemptAt: Long = System.currentTimeMillis()
+    )
 
     @Query("DELETE FROM media_items WHERE driveFileId IN (:driveFileIds)")
     suspend fun deleteByDriveFileIds(driveFileIds: List<String>)
@@ -274,6 +400,9 @@ interface MediaItemDao {
 
     @Query("SELECT DISTINCT extension FROM media_items WHERE extension != '' ORDER BY extension ASC")
     fun observeAvailableFormats(): Flow<List<String>>
+
+    @Query("SELECT DISTINCT normalizedGenre FROM media_items WHERE normalizedGenre != '' ORDER BY normalizedGenre COLLATE NOCASE ASC")
+    fun observeAvailableGenres(): Flow<List<String>>
 
     @Query("SELECT COUNT(*) FROM media_items WHERE parentFolderId = :folderId")
     suspend fun countItemsInFolder(folderId: String): Int
@@ -308,6 +437,11 @@ interface MediaItemDao {
             filter.category?.let { cat ->
                 whereClauses += "media_items.category = ?"
                 args += cat.name
+            }
+
+            filter.genre?.takeIf { it.isNotBlank() }?.let { genre ->
+                whereClauses += "media_items.normalizedGenre = ?"
+                args += genre
             }
 
             filter.format?.takeIf { it.isNotBlank() }?.let { ext ->
@@ -419,6 +553,9 @@ interface SeriesDao {
 
     @Query("SELECT * FROM series WHERE folderId = :folderId LIMIT 1")
     suspend fun getByFolderId(folderId: String): SeriesEntity?
+
+    @Query("SELECT * FROM series WHERE LOWER(title) = LOWER(:title) AND metadataStatus IN ('FOUND', 'MANUAL') LIMIT 1")
+    suspend fun findByTitleIgnoreCase(title: String): SeriesEntity?
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIgnoreBatch(series: List<SeriesEntity>)

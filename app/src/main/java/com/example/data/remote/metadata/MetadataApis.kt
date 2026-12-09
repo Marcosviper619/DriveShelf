@@ -33,6 +33,10 @@ data class GoogleBookVolumeInfo(
 
 @JsonClass(generateAdapter = true)
 data class GoogleBookImageLinks(
+    @Json(name = "extraLarge") val extraLarge: String? = null,
+    @Json(name = "large") val large: String? = null,
+    @Json(name = "medium") val medium: String? = null,
+    @Json(name = "small") val small: String? = null,
     @Json(name = "thumbnail") val thumbnail: String? = null,
     @Json(name = "smallThumbnail") val smallThumbnail: String? = null
 )
@@ -41,12 +45,16 @@ interface GoogleBooksApiService {
     @GET("books/v1/volumes")
     suspend fun searchVolumes(
         @Query("q") query: String,
-        @Query("maxResults") maxResults: Int = 5,
+        @Query("maxResults") maxResults: Int = 3,
+        @Query("langRestrict") langRestrict: String? = null,
+        @Query("fields") fields: String = DEFAULT_FIELDS,
         @Query("key") apiKey: String? = null
     ): GoogleBooksResponse
 
     companion object {
         const val BASE_URL = "https://www.googleapis.com/"
+        const val DEFAULT_FIELDS =
+            "items(volumeInfo(title,authors,publisher,publishedDate,description,categories,averageRating,ratingsCount,imageLinks))"
     }
 }
 
@@ -73,7 +81,7 @@ interface OpenLibraryApiService {
     @GET("search.json")
     suspend fun searchBooks(
         @Query("q") query: String,
-        @Query("limit") limit: Int = 5
+        @Query("limit") limit: Int = 3
     ): OpenLibrarySearchResponse
 
     companion object {
@@ -106,6 +114,7 @@ data class ComicVinePublisher(
 
 @JsonClass(generateAdapter = true)
 data class ComicVineImage(
+    @Json(name = "super_url") val superUrl: String? = null,
     @Json(name = "medium_url") val mediumUrl: String? = null,
     @Json(name = "small_url") val smallUrl: String? = null
 )
@@ -117,11 +126,14 @@ interface ComicVineApiService {
         @Query("format") format: String = "json",
         @Query("resources") resources: String = "volume",
         @Query("query") query: String,
-        @Query("limit") limit: Int = 5,
-        @Header("User-Agent") userAgent: String = "DriveShelf-Android/1.0"
+        @Query("limit") limit: Int = 3,
+        @Query("field_list") fieldList: String = DEFAULT_FIELD_LIST,
+        @Header("User-Agent") userAgent: String = DEFAULT_USER_AGENT
     ): ComicVineSearchResponse
 
     companion object {
         const val BASE_URL = "https://comicvine.gamespot.com/"
+        const val DEFAULT_FIELD_LIST = "name,deck,description,image,publisher,start_year"
+        const val DEFAULT_USER_AGENT = "DriveShelfAndroid/1.0 (Personal Library Client)"
     }
 }

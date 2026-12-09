@@ -77,23 +77,28 @@ class AppContainer(private val appContext: Context) {
         .build()
         .create(DriveApiService::class.java)
 
+    private val metadataOkHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(5, TimeUnit.SECONDS)
+        .build()
+
     val googleBooksApiService: GoogleBooksApiService = Retrofit.Builder()
         .baseUrl(GoogleBooksApiService.BASE_URL)
-        .client(plainOkHttpClient)
+        .client(metadataOkHttpClient)
         .addConverterFactory(MoshiConverterFactory.create(moshi))
         .build()
         .create(GoogleBooksApiService::class.java)
 
     val openLibraryApiService: OpenLibraryApiService = Retrofit.Builder()
         .baseUrl(OpenLibraryApiService.BASE_URL)
-        .client(plainOkHttpClient)
+        .client(metadataOkHttpClient)
         .addConverterFactory(MoshiConverterFactory.create(moshi))
         .build()
         .create(OpenLibraryApiService::class.java)
 
     val comicVineApiService: ComicVineApiService = Retrofit.Builder()
         .baseUrl(ComicVineApiService.BASE_URL)
-        .client(plainOkHttpClient)
+        .client(metadataOkHttpClient)
         .addConverterFactory(MoshiConverterFactory.create(moshi))
         .build()
         .create(ComicVineApiService::class.java)
@@ -105,13 +110,23 @@ class AppContainer(private val appContext: Context) {
         mediaItemDaoProvider = { database.mediaItemDao() }
     )
 
-    fun createMetadataEnricher(): MetadataEnricher = MetadataEnricher(
+    val sharedMetadataEnricher: MetadataEnricher = MetadataEnricher(
+        context = appContext,
+        driveApi = driveApiService,
         googleBooksApi = googleBooksApiService,
         openLibraryApi = openLibraryApiService,
         comicVineApi = comicVineApiService,
         databaseProvider = { database },
         settingsRepository = settingsRepository
     )
+
+    val viewportPrefetchManager: com.example.data.metadata.ViewportPrefetchManager =
+        com.example.data.metadata.ViewportPrefetchManager(
+            databaseProvider = { database },
+            metadataEnricher = sharedMetadataEnricher
+        )
+
+    fun createMetadataEnricher(): MetadataEnricher = sharedMetadataEnricher
 
     fun createDriveSyncEngine(): DriveSyncEngine = DriveSyncEngine(
         driveApi = driveApiService,
@@ -127,7 +142,7 @@ class AppContainer(private val appContext: Context) {
         context = appContext,
         databaseProvider = { database },
         driveApi = driveApiService,
-        metadataEnricher = createMetadataEnricher(),
+        metadataEnricher = sharedMetadataEnricher,
         settingsRepository = settingsRepository,
         safStorageManager = safStorageManager
     )

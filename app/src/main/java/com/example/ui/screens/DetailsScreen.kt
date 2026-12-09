@@ -81,6 +81,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.local.entity.MediaItemEntity
 import com.example.domain.model.MetadataCandidate
+import com.example.domain.model.MetadataStatus
 import com.example.domain.util.FilenameParser
 import com.example.ui.components.MediaCoverImage
 import com.example.ui.viewmodel.DetailsViewModel
@@ -462,14 +463,27 @@ fun DetailsScreen(
                         }
                     } else {
                         Text(
-                            text = if (isEnriching) {
-                                "Consultando metadados sob demanda…"
-                            } else {
-                                "Sem sinopse cadastrada. Use \"Corrigir metadados\" para pesquisar manualmente ou editar."
+                            text = when {
+                                isEnriching -> "Consultando metadados sob demanda…"
+                                current.metadataStatus == MetadataStatus.NOT_FOUND ->
+                                    "Nenhuma correspondência encontrada automaticamente. Você pode tentar buscar novamente ou corrigir manualmente."
+                                else ->
+                                    "Sem sinopse cadastrada. Use \"Corrigir metadados\" para pesquisar manualmente ou editar."
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = cs.onSurfaceVariant
                         )
+                        if (!isEnriching && current.metadataStatus == MetadataStatus.NOT_FOUND) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            OutlinedButton(
+                                onClick = viewModel::refreshMetadata,
+                                modifier = Modifier.testTag("details_retry_not_found_button")
+                            ) {
+                                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Tentar buscar metadados novamente")
+                            }
+                        }
                     }
                 }
 
