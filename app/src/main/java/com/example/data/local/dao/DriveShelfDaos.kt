@@ -824,6 +824,16 @@ interface FolderDao {
                    AND ((m.localCoverPath IS NOT NULL AND m.localCoverPath != '')
                      OR (m.remoteCoverUrl IS NOT NULL AND m.remoteCoverUrl != '')
                      OR (m.thumbnailLink IS NOT NULL AND m.thumbnailLink != ''))
+                 ORDER BY
+                     CASE
+                         WHEN m.category = 'LIVROS' THEN
+                             CASE WHEN m.remoteCoverUrl IS NOT NULL AND m.remoteCoverUrl != '' THEN 0 ELSE 1 END
+                         ELSE
+                             CASE WHEN m.thumbnailLink IS NOT NULL AND m.thumbnailLink != '' THEN 0
+                                  WHEN m.localCoverPath IS NOT NULL AND m.localCoverPath != '' THEN 1
+                                  ELSE 2 END
+                     END ASC,
+                     m.displayTitle COLLATE NOCASE ASC
                  LIMIT 1) AS sampleDriveFileId
             FROM root_folders r
         )
@@ -880,6 +890,16 @@ interface FolderDao {
                    AND ((m.localCoverPath IS NOT NULL AND m.localCoverPath != '')
                      OR (m.remoteCoverUrl IS NOT NULL AND m.remoteCoverUrl != '')
                      OR (m.thumbnailLink IS NOT NULL AND m.thumbnailLink != ''))
+                 ORDER BY
+                     CASE
+                         WHEN m.category = 'LIVROS' THEN
+                             CASE WHEN m.remoteCoverUrl IS NOT NULL AND m.remoteCoverUrl != '' THEN 0 ELSE 1 END
+                         ELSE
+                             CASE WHEN m.thumbnailLink IS NOT NULL AND m.thumbnailLink != '' THEN 0
+                                  WHEN m.localCoverPath IS NOT NULL AND m.localCoverPath != '' THEN 1
+                                  ELSE 2 END
+                     END ASC,
+                     m.displayTitle COLLATE NOCASE ASC
                  LIMIT 1) AS sampleDriveFileId
             FROM folders f
             WHERE f.parentFolderId = :parentFolderId

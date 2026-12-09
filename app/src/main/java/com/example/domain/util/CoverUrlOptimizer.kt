@@ -2,16 +2,47 @@ package com.example.domain.util
 
 import com.example.data.remote.metadata.ComicVineImage
 import com.example.data.remote.metadata.GoogleBookImageLinks
+import com.example.domain.model.MediaCategory
+import java.io.File
 
 /**
  * Optimizes remote cover URLs across Google Drive, Google Books, and Comic Vine
- * so thumbnails stay crisp in both Grid (`highRes = false`) and Details (`highRes = true`).
+ * so thumbnails stay crisp in both Grid (`highRes = false`) and Details (`highRes = true`),
+ * and resolves category-specific cover display priority across cards, folders, and Details.
  */
 object CoverUrlOptimizer {
 
     private val DRIVE_SIZE_SUFFIX_REGEX = Regex("""=s\d+([^&/?]*)""", RegexOption.IGNORE_CASE)
     private val GOOGLE_BOOKS_ZOOM_REGEX = Regex("""([?&]zoom=)\d+""", RegexOption.IGNORE_CASE)
     private val GOOGLE_BOOKS_CURL_REGEX = Regex("""&edge=curl""", RegexOption.IGNORE_CASE)
+
+    /**
+     * Resolves an ordered, deduplicated list of cover models (URL [String] or existing local [File])
+     * according to category priority:
+     * - [MediaCategory.LIVROS] (`BOOK`): `remoteCoverUrl` (API HD) -> `thumbnailLink` (`_DriveShelf_Capas`/Drive) -> `localCoverPath`.
+     * - [MediaCategory.QUADRINHOS] / [MediaCategory.REVISTAS] (`COMIC`/`MAGAZINE`): `thumbnailLink` (`_DriveShelf_Capas`/Drive PDF) -> `localCoverPath` -> `remoteCoverUrl`.
+     */
+    fun resolveCoverCandidates(
+        category: MediaCategory,
+        remoteCoverUrl: String?,
+        thumbnailLink: String?,
+        localCoverPath: String?,
+        highRes: Boolean
+    ): List<Any> {
+        val remote = upgrade(remoteCoverUrl, highRes = highRes)
+        val driveThumb = upgrade(thumbnailLink, highRes = highRes)
+        val localFile = localCoverPath
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?.let { path -> File(path).takeIf { it.exists() } }
+
+        val ordered: List<Any?> = when (category) {
+            MediaCategory.LIVROS -> listOf(remote, driveThumb, localFile)
+            MediaCategory.QUADRINHOS,
+            MediaCategory.REVISTAS -> listOf(driveThumb, localFile, remote)
+        }
+        return ordered.filterNotNull().distinct()
+    }
 
     fun upgrade(url: String?, highRes: Boolean): String? {
         val raw = url?.trim()?.takeIf { it.isNotBlank() } ?: return null

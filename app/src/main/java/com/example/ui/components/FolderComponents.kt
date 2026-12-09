@@ -41,7 +41,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -60,7 +63,6 @@ import com.example.data.local.dao.GroupedSeriesSummary
 import com.example.data.media.DriveThumbnailRefreshInterceptor
 import com.example.domain.model.LibraryViewMode
 import com.example.domain.util.CoverUrlOptimizer
-import java.io.File
 import java.text.NumberFormat
 import java.util.Locale
 
@@ -240,21 +242,22 @@ fun FolderSummaryCard(
     val context = LocalContext.current
     val numberFmt = remember { NumberFormat.getIntegerInstance(Locale("pt", "BR")) }
 
-    val coverModel: Any? = remember(
-        folder.sampleLocalCoverPath,
+    val coverCandidates = remember(
+        folder.category,
         folder.sampleRemoteCoverUrl,
-        folder.sampleThumbnailLink
+        folder.sampleThumbnailLink,
+        folder.sampleLocalCoverPath
     ) {
-        when {
-            !folder.sampleLocalCoverPath.isNullOrBlank() && File(folder.sampleLocalCoverPath).exists() ->
-                File(folder.sampleLocalCoverPath)
-            !folder.sampleRemoteCoverUrl.isNullOrBlank() ->
-                CoverUrlOptimizer.upgrade(folder.sampleRemoteCoverUrl, highRes = false)
-            !folder.sampleThumbnailLink.isNullOrBlank() ->
-                CoverUrlOptimizer.upgrade(folder.sampleThumbnailLink, highRes = false)
-            else -> null
-        }
+        CoverUrlOptimizer.resolveCoverCandidates(
+            category = folder.category,
+            remoteCoverUrl = folder.sampleRemoteCoverUrl,
+            thumbnailLink = folder.sampleThumbnailLink,
+            localCoverPath = folder.sampleLocalCoverPath,
+            highRes = false
+        )
     }
+    var candidateIndex by remember(coverCandidates) { mutableIntStateOf(0) }
+    val coverModel = coverCandidates.getOrNull(candidateIndex)
 
     val thumbWidth = if (isRootLevel) 54.dp else 46.dp
     val thumbHeight = if (isRootLevel) 74.dp else 62.dp
@@ -304,6 +307,11 @@ fun FolderSummaryCard(
                         contentDescription = "Miniatura da pasta ${folder.name}",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
+                        onError = {
+                            if (candidateIndex + 1 < coverCandidates.size) {
+                                candidateIndex += 1
+                            }
+                        },
                         loading = {
                             Icon(
                                 imageVector = Icons.Filled.Folder,
@@ -429,21 +437,22 @@ fun GroupedSeriesCard(
     val cs = MaterialTheme.colorScheme
     val context = LocalContext.current
 
-    val coverModel: Any? = remember(
-        series.sampleLocalCoverPath,
+    val coverCandidates = remember(
+        series.category,
         series.sampleRemoteCoverUrl,
-        series.sampleThumbnailLink
+        series.sampleThumbnailLink,
+        series.sampleLocalCoverPath
     ) {
-        when {
-            !series.sampleLocalCoverPath.isNullOrBlank() && File(series.sampleLocalCoverPath).exists() ->
-                File(series.sampleLocalCoverPath)
-            !series.sampleRemoteCoverUrl.isNullOrBlank() ->
-                CoverUrlOptimizer.upgrade(series.sampleRemoteCoverUrl, highRes = false)
-            !series.sampleThumbnailLink.isNullOrBlank() ->
-                CoverUrlOptimizer.upgrade(series.sampleThumbnailLink, highRes = false)
-            else -> null
-        }
+        CoverUrlOptimizer.resolveCoverCandidates(
+            category = series.category,
+            remoteCoverUrl = series.sampleRemoteCoverUrl,
+            thumbnailLink = series.sampleThumbnailLink,
+            localCoverPath = series.sampleLocalCoverPath,
+            highRes = false
+        )
     }
+    var candidateIndex by remember(coverCandidates) { mutableIntStateOf(0) }
+    val coverModel = coverCandidates.getOrNull(candidateIndex)
 
     Surface(
         modifier = modifier
@@ -489,6 +498,11 @@ fun GroupedSeriesCard(
                         contentDescription = "Capa da série ${series.seriesGroupName}",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
+                        onError = {
+                            if (candidateIndex + 1 < coverCandidates.size) {
+                                candidateIndex += 1
+                            }
+                        },
                         loading = {
                             Icon(
                                 imageVector = Icons.Filled.CollectionsBookmark,

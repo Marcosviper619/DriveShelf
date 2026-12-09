@@ -32,7 +32,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,11 +55,12 @@ import com.example.data.media.DriveThumbnailRefreshInterceptor
 import com.example.domain.model.MediaCategory
 import com.example.domain.util.CoverUrlOptimizer
 import com.example.domain.util.FilenameParser
-import java.io.File
 import java.util.Locale
 
 /**
- * Memory-safe cover loader:
+ * Memory-safe cover loader with category-specific display priority:
+ * - Books (`LIVROS`): high-res API cover (`remoteCoverUrl`) first, `_DriveShelf_Capas` / local cover as fallback.
+ * - Comics & Magazines (`QUADRINHOS` / `REVISTAS`): `_DriveShelf_Capas` / native Drive thumbnail first, local edition cover second, `remoteCoverUrl` only as fallback.
  * - Grid/List mode (`highResolution = false`): CoverUrlOptimizer(=s600/zoom=2/medium), 300x450 + RGB_565 to save RAM.
  * - Details mode (`highResolution = true`): CoverUrlOptimizer(=s800/zoom=0/super), ARGB_8888 + Size.ORIGINAL without aggressive downscale.
  * - Sends X-DriveShelf-FileId & X-DriveShelf-HighRes headers for automatic 403 refresh and zoom=1 fallback.
@@ -68,14 +72,24 @@ fun MediaCoverImage(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val coverModel: Any? = remember(item.localCoverPath, item.remoteCoverUrl, item.thumbnailLink, highResolution) {
-        when {
-            !item.localCoverPath.isNullOrBlank() && File(item.localCoverPath).exists() -> File(item.localCoverPath)
-            !item.remoteCoverUrl.isNullOrBlank() -> CoverUrlOptimizer.upgrade(item.remoteCoverUrl, highRes = highResolution)
-            !item.thumbnailLink.isNullOrBlank() -> CoverUrlOptimizer.upgrade(item.thumbnailLink, highRes = highResolution)
-            else -> null
-        }
+    val coverCandidates = remember(
+        item.category,
+        item.remoteCoverUrl,
+        item.thumbnailLink,
+        item.localCoverPath,
+        highResolution
+    ) {
+        CoverUrlOptimizer.resolveCoverCandidates(
+            category = item.category,
+            remoteCoverUrl = item.remoteCoverUrl,
+            thumbnailLink = item.thumbnailLink,
+            localCoverPath = item.localCoverPath,
+            highRes = highResolution
+        )
     }
+
+    var candidateIndex by remember(coverCandidates) { mutableIntStateOf(0) }
+    val coverModel = coverCandidates.getOrNull(candidateIndex)
 
     if (coverModel == null) {
         EditorialCoverFallback(item = item, modifier = modifier)
@@ -110,6 +124,11 @@ fun MediaCoverImage(
         contentDescription = "Capa de ${item.displayTitle}",
         contentScale = ContentScale.Crop,
         modifier = modifier,
+        onError = {
+            if (candidateIndex + 1 < coverCandidates.size) {
+                candidateIndex += 1
+            }
+        },
         loading = { EditorialCoverFallback(item = item, modifier = Modifier.fillMaxSize()) },
         error = { EditorialCoverFallback(item = item, modifier = Modifier.fillMaxSize()) }
     )
