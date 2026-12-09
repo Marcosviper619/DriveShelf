@@ -86,14 +86,27 @@ class DetailsViewModel(
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
     private var autoEnrichAttempted = false
+    private var localPageCountAttemptedForUri: String? = null
 
     init {
-        // Automatic on-demand enrichment ONLY when opening Detail screen if status == PENDING
+        // Automatic on-demand enrichment ONLY when opening Detail screen if status == PENDING,
+        // plus local PDF/CBZ page-count fallback if the file is downloaded offline and pageCount is missing.
         viewModelScope.launch {
             item.collect { current ->
                 if (current != null && !autoEnrichAttempted && current.metadataStatus == MetadataStatus.PENDING) {
                     autoEnrichAttempted = true
                     runEnrich(current, force = false)
+                }
+                if (current != null &&
+                    current.isDownloaded &&
+                    !current.localDocumentUri.isNullOrBlank() &&
+                    (current.pageCount == null || current.pageCount <= 0) &&
+                    localPageCountAttemptedForUri != current.localDocumentUri
+                ) {
+                    localPageCountAttemptedForUri = current.localDocumentUri
+                    launch {
+                        repository.countAndSaveLocalPageCountIfMissing(current)
+                    }
                 }
             }
         }
@@ -157,6 +170,7 @@ class DetailsViewModel(
                 genres = candidate.genres,
                 publisher = candidate.publisher,
                 publishedYear = candidate.publishedYear,
+                pageCount = candidate.pageCount,
                 averageRating = candidate.averageRating,
                 ratingsCount = candidate.ratingsCount,
                 remoteCoverUrl = candidate.coverUrl
@@ -171,7 +185,8 @@ class DetailsViewModel(
         authors: String,
         synopsis: String,
         genres: String,
-        rating: Float?
+        rating: Float?,
+        pageCount: Int? = null
     ) {
         val current = item.value ?: return
         viewModelScope.launch {
@@ -183,6 +198,7 @@ class DetailsViewModel(
                 genres = genres,
                 publisher = current.publisher,
                 publishedYear = current.publishedYear,
+                pageCount = pageCount ?: current.pageCount,
                 averageRating = rating,
                 ratingsCount = if (rating != null && current.ratingsCount == 0) 1 else current.ratingsCount,
                 remoteCoverUrl = current.remoteCoverUrl

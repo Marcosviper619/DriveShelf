@@ -85,6 +85,7 @@ import com.example.domain.model.MetadataStatus
 import com.example.domain.util.FilenameParser
 import com.example.ui.components.MediaCoverImage
 import com.example.ui.viewmodel.DetailsViewModel
+import java.text.NumberFormat
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -262,14 +263,19 @@ fun DetailsScreen(
                         )
                     }
 
-                    // Star Rating + Reviews Count
-                    current.averageRating?.takeIf { it > 0f }?.let { rating ->
+                    // Star Rating + Reviews Count (or clear explanation when absent)
+                    val ptBrLocale = remember { Locale("pt", "BR") }
+                    val integerFmt = remember { NumberFormat.getIntegerInstance(ptBrLocale) }
+                    val validRating = current.averageRating?.takeIf { it > 0f }
+
+                    if (validRating != null) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.testTag("details_rating_row")
                         ) {
                             repeat(5) { idx ->
-                                val filled = rating >= (idx + 0.5f)
+                                val filled = validRating >= (idx + 0.5f)
                                 Icon(
                                     imageVector = Icons.Filled.Star,
                                     contentDescription = null,
@@ -277,23 +283,43 @@ fun DetailsScreen(
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
+                            Spacer(modifier = Modifier.width(2.dp))
                             Text(
-                                text = String.format(Locale.getDefault(), "%.1f", rating),
+                                text = String.format(ptBrLocale, "%.1f ★", validRating),
                                 style = MaterialTheme.typography.labelLarge,
                                 color = cs.onBackground
                             )
-                            if (current.ratingsCount > 0) {
-                                Text(
-                                    text = "(${current.ratingsCount} avaliações)",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = cs.onSurfaceVariant
-                                )
+                            val reviewerLabel = when {
+                                current.ratingsCount == 1 -> "(1 avaliação)"
+                                current.ratingsCount > 1 -> "(${integerFmt.format(current.ratingsCount)} avaliações)"
+                                else -> "(sem contagem de avaliadores)"
                             }
+                            Text(
+                                text = reviewerLabel,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant
+                            )
                         }
+                    } else {
+                        val noRatingReason = when {
+                            isEnriching || current.metadataStatus == MetadataStatus.PENDING ->
+                                "Buscando avaliações..."
+                            current.metadataStatus == MetadataStatus.NOT_FOUND ->
+                                "Sem avaliação (livro não localizado nas APIs)"
+                            else ->
+                                "Sem avaliações registradas na fonte"
+                        }
+                        Text(
+                            text = noRatingReason,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant,
+                            modifier = Modifier.testTag("details_no_rating_reason")
+                        )
                     }
                 }
 
-                // Metadata Pills (Format, Size, Year, Status, Offline)
+                // Metadata Pills (Format, Size, Pages, Year, Status, Offline)
+                val pagesNumberFmt = remember { NumberFormat.getIntegerInstance(Locale("pt", "BR")) }
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -304,6 +330,16 @@ fun DetailsScreen(
                     if (current.fileSizeBytes > 0L) {
                         DetailPill(text = FilenameParser.formatFileSize(current.fileSizeBytes))
                     }
+                    val pageLabel = when (val pages = current.pageCount) {
+                        null -> "Páginas não informadas"
+                        in Int.MIN_VALUE..0 -> "Páginas não informadas"
+                        1 -> "1 página"
+                        else -> "${pagesNumberFmt.format(pages)} páginas"
+                    }
+                    DetailPill(
+                        text = pageLabel,
+                        modifier = Modifier.testTag("details_page_count_pill")
+                    )
                     current.publishedYear?.let { year ->
                         DetailPill(text = "$year")
                     }
@@ -584,8 +620,8 @@ fun DetailsScreen(
                 viewModel.applyCandidate(candidate)
                 showMetadataEditor = false
             },
-            onSaveManual = { title, authors, synopsis, genres, rating ->
-                viewModel.saveManualEdits(title, authors, synopsis, genres, rating)
+            onSaveManual = { title, authors, synopsis, genres, rating, pageCount ->
+                viewModel.saveManualEdits(title, authors, synopsis, genres, rating, pageCount)
                 showMetadataEditor = false
             }
         )
@@ -593,9 +629,14 @@ fun DetailsScreen(
 }
 
 @Composable
-private fun DetailPill(text: String, highlight: Boolean = false) {
+private fun DetailPill(
+    text: String,
+    highlight: Boolean = false,
+    modifier: Modifier = Modifier
+) {
     val cs = MaterialTheme.colorScheme
     Surface(
+        modifier = modifier,
         shape = RoundedCornerShape(8.dp),
         color = if (highlight) cs.primaryContainer else cs.surfaceContainerHigh
     ) {
@@ -616,7 +657,7 @@ private fun ManualMetadataDialog(
     onDismiss: () -> Unit,
     onSearch: (String) -> Unit,
     onSelectCandidate: (MetadataCandidate) -> Unit,
-    onSaveManual: (title: String, authors: String, synopsis: String, genres: String, rating: Float?) -> Unit
+    onSaveManual: (title: String, authors: String, synopsis: String, genres: String, rating: Float?, pageCount: Int?) -> Unit
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
     var searchTerm by remember { mutableStateOf(item.displayTitle) }
@@ -626,6 +667,7 @@ private fun ManualMetadataDialog(
     var editGenres by remember { mutableStateOf(item.genres) }
     var editSynopsis by remember { mutableStateOf(item.synopsis) }
     var editRatingText by remember { mutableStateOf(item.averageRating?.toString().orEmpty()) }
+    var editPageCountText by remember { mutableStateOf(item.pageCount?.takeIf { it > 0 }?.toString().orEmpty()) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -742,7 +784,14 @@ private fun ManualMetadataDialog(
                         OutlinedTextField(
                             value = editRatingText,
                             onValueChange = { editRatingText = it },
-                            label = { Text("Nota (0.0 a 5.0)") },
+                            label = { Text("Nota (0,0 a 5,0)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = editPageCountText,
+                            onValueChange = { editPageCountText = it.filter { ch -> ch.isDigit() } },
+                            label = { Text("Número de páginas") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -763,7 +812,8 @@ private fun ManualMetadataDialog(
                 Button(
                     onClick = {
                         val parsedRating = editRatingText.replace(',', '.').toFloatOrNull()?.coerceIn(0f, 5f)
-                        onSaveManual(editTitle, editAuthors, editSynopsis, editGenres, parsedRating)
+                        val parsedPages = editPageCountText.toIntOrNull()?.takeIf { it > 0 }
+                        onSaveManual(editTitle, editAuthors, editSynopsis, editGenres, parsedRating, parsedPages)
                     },
                     modifier = Modifier.testTag("save_manual_metadata_button")
                 ) {

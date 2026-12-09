@@ -45,7 +45,7 @@ class DriveShelfConverters {
         MediaItemFts::class,
         SyncCheckpointEntity::class
     ],
-    version = 3,
+    version = 5,
     exportSchema = false
 )
 @TypeConverters(DriveShelfConverters::class)
@@ -81,6 +81,26 @@ abstract class DriveShelfDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Non-destructive migration adding nullable pageCount column to media_items.
+         */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE media_items ADD COLUMN pageCount INTEGER")
+            }
+        }
+
+        /**
+         * Non-destructive migration adding pageCountChecked flag so Phase-2 page backfill
+         * never queries the same book twice.
+         */
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE media_items ADD COLUMN pageCountChecked INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("UPDATE media_items SET pageCountChecked = 1 WHERE pageCount IS NOT NULL AND pageCount > 0")
+            }
+        }
+
         fun build(context: Context): DriveShelfDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
@@ -88,7 +108,7 @@ abstract class DriveShelfDatabase : RoomDatabase() {
                 DB_NAME
             )
                 .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .fallbackToDestructiveMigration(dropAllTables = true)
                 .build()
         }

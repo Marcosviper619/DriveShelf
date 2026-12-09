@@ -134,7 +134,7 @@ fun UpdateAvailableDialog(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
-                    text = "Nova atualização disponível",
+                    text = "Atualização disponível",
                     style = MaterialTheme.typography.headlineSmall
                 )
                 Row(
@@ -188,7 +188,7 @@ fun UpdateAvailableDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "O que muda nesta atualização:",
+                    text = "O que vai mudar:",
                     style = MaterialTheme.typography.titleSmall,
                     color = cs.primary
                 )
@@ -450,7 +450,7 @@ fun WhatsNewDialog(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
-                    text = "DriveShelf atualizado!",
+                    text = "Novidades desta versão",
                     style = MaterialTheme.typography.headlineSmall
                 )
                 Row(
@@ -470,7 +470,7 @@ fun WhatsNewDialog(
                     }
                     if (metadata.publishedAt.isNotBlank()) {
                         Text(
-                            text = metadata.publishedAt,
+                            text = "Publicada em ${metadata.publishedAt}",
                             style = MaterialTheme.typography.labelSmall,
                             color = cs.onSurfaceVariant
                         )
@@ -487,7 +487,7 @@ fun WhatsNewDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "O que mudou nesta versão:",
+                    text = "O que mudou:",
                     style = MaterialTheme.typography.titleSmall,
                     color = cs.primary
                 )

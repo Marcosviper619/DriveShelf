@@ -662,6 +662,14 @@ fun SettingsScreen(
                                     color = cs.onSurfaceVariant,
                                     modifier = Modifier.testTag("settings_books_categorized_label")
                                 )
+                                if (autoBatchState.isBookInPhase2Pages && autoBatchState.enrichedBooksTotalCount > 0) {
+                                    Text(
+                                        text = "Completando páginas: ${autoBatchState.booksPagesCheckedTotalCount} / ${autoBatchState.enrichedBooksTotalCount} livros",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = cs.primary,
+                                        modifier = Modifier.testTag("settings_book_phase2_pages_label")
+                                    )
+                                }
                                 Text(
                                     text = "Séries de HQs enriquecidas: ${autoBatchState.enrichedComicSeriesCount} / ${autoBatchState.totalComicSeriesCount}",
                                     style = MaterialTheme.typography.bodySmall,
@@ -703,47 +711,26 @@ fun SettingsScreen(
                                 Text(
                                     text = note,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = cs.primary
+                                    color = if (autoBatchState.isBookWaitingQuota) cs.tertiary else cs.primary,
+                                    modifier = Modifier.testTag("settings_book_batch_status_note")
                                 )
                             }
 
-                            if (autoBatchState.isBookRunning) {
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.fillMaxWidth()
+                            if (autoBatchState.isBookActiveOrScheduled) {
+                                OutlinedButton(
+                                    onClick = viewModel::cancelBookBatch,
+                                    enabled = true,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("settings_cancel_book_batch_button")
                                 ) {
-                                    FilledTonalButton(
-                                        onClick = viewModel::togglePauseBookBatch,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("settings_pause_book_batch_button")
-                                    ) {
-                                        Icon(
-                                            imageVector = if (autoBatchState.isBookPaused) {
-                                                Icons.Filled.PlayArrow
-                                            } else {
-                                                Icons.Filled.Pause
-                                            },
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(if (autoBatchState.isBookPaused) "Retomar livros" else "Pausar livros")
-                                    }
-                                    OutlinedButton(
-                                        onClick = viewModel::cancelBookBatch,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("settings_cancel_book_batch_button")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Close,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Cancelar")
-                                    }
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Cancelar / Pausar")
                                 }
                             } else {
                                 FilledTonalButton(
@@ -760,7 +747,15 @@ fun SettingsScreen(
                                         modifier = Modifier.size(18.dp)
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Enriquecer livros agora")
+                                    Text(
+                                        if (autoBatchState.pendingPhase1BooksCount == 0 &&
+                                            autoBatchState.booksMissingPagesPhase2Count > 0
+                                        ) {
+                                            "Completar páginas dos livros"
+                                        } else {
+                                            "Enriquecer livros agora"
+                                        }
+                                    )
                                 }
                             }
 
@@ -768,47 +763,26 @@ fun SettingsScreen(
                                 Text(
                                     text = note,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = cs.tertiary
+                                    color = cs.tertiary,
+                                    modifier = Modifier.testTag("settings_comic_batch_status_note")
                                 )
                             }
 
-                            if (autoBatchState.isComicRunning) {
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.fillMaxWidth()
+                            if (autoBatchState.isComicActiveOrScheduled) {
+                                OutlinedButton(
+                                    onClick = viewModel::cancelComicBatch,
+                                    enabled = true,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("settings_cancel_comic_batch_button")
                                 ) {
-                                    FilledTonalButton(
-                                        onClick = viewModel::togglePauseComicBatch,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("settings_pause_comic_batch_button")
-                                    ) {
-                                        Icon(
-                                            imageVector = if (autoBatchState.isComicPaused) {
-                                                Icons.Filled.PlayArrow
-                                            } else {
-                                                Icons.Filled.Pause
-                                            },
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(if (autoBatchState.isComicPaused) "Retomar HQs" else "Pausar HQs")
-                                    }
-                                    OutlinedButton(
-                                        onClick = viewModel::cancelComicBatch,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("settings_cancel_comic_batch_button")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Close,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Cancelar")
-                                    }
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Cancelar / Pausar")
                                 }
                             } else {
                                 OutlinedButton(

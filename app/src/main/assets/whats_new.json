@@ -4,10 +4,12 @@
   "publishedAt": "2026-12-09",
   "apkUrl": "https://github.com/Marcosviper619/DriveShelf/releases/latest/download/DriveShelf.apk",
   "highlights": [
-    "Catálogo offline-first de alta performance com Room, busca instantânea FTS4 e paginação Paging 3 para 50.000+ arquivos",
-    "Sincronização ultra-rápida em lotes com Google Drive API v3, checkpoints persistentes e Delta Sync incremental",
-    "Motor de metadados anti-bloqueio (Google Books, Open Library e Comic Vine) com herança por série e extração local de capas",
-    "Downloads offline via SAF com espelhamento de pastas e abertura direta no KOReader, Mihon, ReadEra e Moon+ Reader",
-    "Tema Âmbar Editorial (Escuro Carvão e AMOLED Preto Puro) com 3 modos de visualização na Biblioteca e atualização in-app via GitHub"
+    "Cancelamento imediato para filas em andamento e agendadas nas Configurações: agora o botão \"Cancelar / Pausar\" permanece sempre disponível também quando o enriquecimento de livros ou quadrinhos estiver aguardando cota ou conexão, interrompendo na hora a fila atual e os reagendamentos.",
+    "Preenchimento inteligente do número de páginas para livros já catalogados: assim que todos os livros pendentes terminarem de ser catalogados, o app completa automaticamente a contagem de páginas (e dados ainda vazios, sem apagar sinopses ou capas existentes) consultando cada livro apenas uma vez.",
+    "Contagem de páginas nos detalhes de livros, quadrinhos e revistas, obtida automaticamente das fontes online e também contada diretamente em arquivos PDF e CBZ baixados no aparelho.",
+    "Avaliações mais completas na tela de detalhes, exibindo estrelas, nota formatada, quantidade de avaliadores e um aviso claro quando o título ainda não possui notas registradas.",
+    "Nova navegação completa por pastas e subpastas do Google Drive na aba Pastas, com trilha clicável no topo, contagem total de itens, capa representativa, busca rápida dentro da pasta e alternância entre Grade e Lista.",
+    "Enriquecimento automático em segundo plano para livros e séries de quadrinhos, além da opção de exportar e importar o catálogo de metadados para compartilhar com outra conta.",
+    "Novidades das atualizações e tela \"O que mudou\" agora 100% em português."
   ]
 }

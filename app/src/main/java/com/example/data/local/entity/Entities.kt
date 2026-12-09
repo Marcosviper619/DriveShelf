@@ -102,6 +102,8 @@ data class MediaItemEntity(
     val genres: String = "",
     val publisher: String = "",
     val publishedYear: Int? = null,
+    val pageCount: Int? = null,
+    val pageCountChecked: Boolean = false,
     val averageRating: Float? = null,
     val ratingsCount: Int = 0,
     val metadataStatus: MetadataStatus = MetadataStatus.PENDING,

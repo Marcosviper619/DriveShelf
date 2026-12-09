@@ -262,12 +262,82 @@ class MetadataEnricher(
             normalizedGenre = normalizedGenre,
             publisher = fused.publisher,
             publishedYear = fused.publishedYear ?: item.publishedYear,
+            pageCount = fused.pageCount?.takeIf { it > 0 },
+            markPageCountChecked = true,
             averageRating = fused.averageRating,
             ratingsCount = fused.ratingsCount,
             remoteCoverUrl = CoverUrlOptimizer.upgrade(fused.coverUrl, highRes = true),
             status = MetadataStatus.FOUND
         )
         return true
+    }
+
+    /**
+     * Phase 2 backfill for already-enriched books that lack `pageCount`:
+     * Queries Google Books safely and populates `pageCount` + any still-empty fields
+     * (ratingsCount, averageRating, genre, publisher, year) WITHOUT overwriting existing
+     * synopses or covers, and marks `pageCountChecked = true` so the book is never queried twice.
+     */
+    suspend fun backfillBookPageCountPhase2(
+        item: MediaItemEntity,
+        respectRateLimit: Boolean = true,
+        abortOnRateLimit: Boolean = true,
+        minIntervalOverrideMs: Long? = null
+    ): Boolean {
+        if (item.category != MediaCategory.LIVROS) return false
+        if (item.pageCountChecked || (item.pageCount != null && item.pageCount > 0)) return false
+
+        val parsed = FilenameParser.parse(item.fileName)
+        val searchTitle = item.displayTitle.ifBlank { parsed.cleanTitle }
+        val searchAuthor = item.authors.ifBlank { parsed.author }
+        val query = buildString {
+            append(searchTitle)
+            if (searchAuthor.isNotBlank()) {
+                append(" ")
+                append(searchAuthor)
+            }
+        }.trim()
+
+        if (query.isBlank()) {
+            mediaItemDao.markPageCountChecked(item.driveFileId)
+            return false
+        }
+
+        val candidates = searchBooks(
+            query = query,
+            respectRateLimit = respectRateLimit,
+            abortOnRateLimit = abortOnRateLimit,
+            minIntervalOverrideMs = minIntervalOverrideMs
+        )
+        val fused = fuseTopCandidates(candidates, searchTitle)
+        if (fused == null) {
+            mediaItemDao.markPageCountChecked(item.driveFileId)
+            return false
+        }
+
+        val normalizedGenre = if (item.normalizedGenre.isBlank()) {
+            GenreClassifier.classify(
+                apiGenres = fused.genres,
+                drivePath = item.drivePath,
+                title = item.displayTitle.ifBlank { fused.title },
+                category = item.category
+            )
+        } else {
+            ""
+        }
+
+        val validPageCount = fused.pageCount?.takeIf { it > 0 }
+        mediaItemDao.backfillMissingBookFieldsPhase2(
+            driveFileId = item.driveFileId,
+            pageCount = validPageCount,
+            averageRating = fused.averageRating?.takeIf { it > 0f },
+            ratingsCount = fused.ratingsCount,
+            genres = fused.genres,
+            normalizedGenre = normalizedGenre,
+            publisher = fused.publisher,
+            publishedYear = fused.publishedYear
+        )
+        return validPageCount != null
     }
 
     private suspend fun enrichComicViaSeries(
@@ -596,6 +666,7 @@ class MetadataEnricher(
         genres: String,
         publisher: String,
         publishedYear: Int?,
+        pageCount: Int? = null,
         averageRating: Float?,
         ratingsCount: Int,
         remoteCoverUrl: String?
@@ -616,6 +687,7 @@ class MetadataEnricher(
             normalizedGenre = normalizedGenre,
             publisher = publisher.trim(),
             publishedYear = publishedYear,
+            pageCount = pageCount?.takeIf { it > 0 },
             averageRating = averageRating,
             ratingsCount = ratingsCount,
             remoteCoverUrl = CoverUrlOptimizer.upgrade(remoteCoverUrl, highRes = true),
@@ -689,6 +761,7 @@ class MetadataEnricher(
                     synopsis = "",
                     genres = doc.subject.orEmpty().take(4).joinToString(", "),
                     publishedYear = doc.firstPublishYear,
+                    pageCount = doc.numberOfPagesMedian?.takeIf { it > 0 },
                     averageRating = doc.ratingsAverage,
                     ratingsCount = doc.ratingsCount ?: 0,
                     coverUrl = coverUrl,
@@ -756,6 +829,7 @@ class MetadataEnricher(
             synopsis = stripHtml(info.description.orEmpty()),
             genres = info.categories.orEmpty().joinToString(", "),
             publishedYear = year,
+            pageCount = info.pageCount?.takeIf { it > 0 },
             averageRating = info.averageRating,
             ratingsCount = info.ratingsCount ?: 0,
             coverUrl = bestCover,
@@ -866,6 +940,7 @@ class MetadataEnricher(
             val bestGenres = topCompatible.firstOrNull { it.genres.isNotBlank() }?.genres.orEmpty()
             val bestPublisher = topCompatible.firstOrNull { it.publisher.isNotBlank() }?.publisher.orEmpty()
             val bestYear = topCompatible.firstNotNullOfOrNull { it.publishedYear }
+            val bestPageCount = topCompatible.firstNotNullOfOrNull { it.pageCount?.takeIf { p -> p > 0 } }
 
             return primary.copy(
                 authors = bestAuthors,
@@ -873,6 +948,7 @@ class MetadataEnricher(
                 genres = bestGenres,
                 publisher = bestPublisher,
                 publishedYear = bestYear,
+                pageCount = bestPageCount,
                 averageRating = bestRatingCandidate?.averageRating ?: primary.averageRating,
                 ratingsCount = bestRatingCandidate?.ratingsCount ?: primary.ratingsCount,
                 coverUrl = bestCover ?: primary.coverUrl

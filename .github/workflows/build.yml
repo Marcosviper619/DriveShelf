@@ -49,31 +49,57 @@ jobs:
           apk_url = f"https://github.com/{owner}/{repo}/releases/latest/download/DriveShelf.apk"
 
           def extract_from_changelog(ver: str) -> list[str]:
-              changelog = Path("CHANGELOG.md")
+              changelog = Path("CHANGELOG_PT.md")
               if not changelog.exists():
                   return []
               text = changelog.read_text(encoding="utf-8")
-              patterns = [
+
+              # 1) Procura seção específica da versão (ex.: ## [1.0.15] ou ## v1.0.15)
+              # 2) Caso não exista, lê a primeira seção (## ...) do topo do CHANGELOG_PT.md
+              section = None
+              specific_patterns = [
                   rf"^##\s+\[?v?{re.escape(ver)}\]?.*$",
-                  r"^##\s+\[?Unreleased\]?.*$",
+                  r"^##\s+\[?(Versão atual|Próxima versão|Em desenvolvimento|Unreleased)\]?.*$",
+                  r"^##\s+.+$",
               ]
-              for pat in patterns:
+              for pat in specific_patterns:
                   m = re.search(pat, text, flags=re.IGNORECASE | re.MULTILINE)
                   if not m:
                       continue
                   rest = text[m.end():]
                   next_hdr = re.search(r"^##\s+", rest, flags=re.MULTILINE)
-                  section = rest[:next_hdr.start()] if next_hdr else rest
+                  candidate = rest[:next_hdr.start()] if next_hdr else rest
                   bullets = []
-                  for line in section.splitlines():
+                  for line in candidate.splitlines():
                       stripped = line.strip()
                       if stripped.startswith(("- ", "* ")):
                           item = stripped[2:].strip()
                           if item and item.lower() not in {"none", "nenhuma", "todo"}:
                               bullets.append(item)
                   if bullets:
-                      return bullets
+                      return bullets[:12]
               return []
+
+          def translate_prefix_pt(msg: str) -> str:
+              prefix_map = {
+                  "feat": "Novidade",
+                  "fix": "Correção",
+                  "perf": "Melhoria",
+                  "refactor": "Melhoria",
+                  "ui": "Visual",
+                  "style": "Visual",
+                  "docs": "Documentação",
+                  "chore": "Manutenção",
+              }
+              m = re.match(r"^(feat|fix|perf|refactor|ui|style|docs|chore)(\([^)]*\))?:\s*(.+)$", msg, flags=re.IGNORECASE)
+              if m:
+                  kind = prefix_map.get(m.group(1).lower(), "Atualização")
+                  body = m.group(3).strip()
+                  if body:
+                      body = body[0].upper() + body[1:]
+                      return f"{kind}: {body}"
+              cleaned = msg.strip()
+              return (cleaned[0].upper() + cleaned[1:]) if cleaned else ""
 
           def extract_from_git() -> list[str]:
               try:
@@ -114,22 +140,20 @@ jobs:
                   lower = cleaned.lower()
                   if any(re.search(p, lower) for p in skip_patterns):
                       continue
-                  cleaned = re.sub(r"^(feat|fix|perf|refactor|ui|style|docs|chore)(\([^)]*\))?:\s*", "", cleaned, flags=re.IGNORECASE)
-                  cleaned = cleaned.strip()
-                  if not cleaned:
+                  formatted = translate_prefix_pt(cleaned)
+                  if not formatted:
                       continue
-                  cleaned = cleaned[0].upper() + cleaned[1:]
-                  key = cleaned.lower()
+                  key = formatted.lower()
                   if key not in seen:
                       seen.add(key)
-                      highlights.append(cleaned)
+                      highlights.append(formatted)
                   if len(highlights) >= 12:
                       break
               return highlights
 
           highlights = extract_from_changelog(version_name) or extract_from_git()
           if not highlights:
-              highlights = ["Melhorias gerais de estabilidade e desempenho"]
+              highlights = ["Melhorias gerais de estabilidade e desempenho."]
 
           payload = {
               "versionCode": run_number,
@@ -151,7 +175,7 @@ jobs:
               f"## DriveShelf v{version_name}",
               f"_Publicado em {published_at}_",
               "",
-              "### O que mudou nesta versão",
+              "### Novidades desta versão",
               *[f"- {item}" for item in highlights],
           ]
           Path("release_notes.md").write_text("\n".join(notes_lines) + "\n", encoding="utf-8")

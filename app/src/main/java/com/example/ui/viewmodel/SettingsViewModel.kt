@@ -42,20 +42,33 @@ import kotlinx.coroutines.withContext
 data class AutoBatchEnrichmentState(
     val autoDailyBookEnabled: Boolean = false,
     val isBookRunning: Boolean = false,
+    val isBookScheduled: Boolean = false,
+    val isBookWaitingQuota: Boolean = false,
+    val isBookPeriodicRunning: Boolean = false,
     val isBookPaused: Boolean = false,
+    val isBookInPhase2Pages: Boolean = false,
     val isComicRunning: Boolean = false,
+    val isComicScheduled: Boolean = false,
+    val isComicWaitingQuota: Boolean = false,
     val isComicPaused: Boolean = false,
     val booksProcessedToday: Int = 0,
     val bookDailyLimit: Int = 800,
     val totalBooksCount: Int = 0,
     val categorizedBooksCount: Int = 0,
     val pendingBooksCount: Int = 0,
+    val pendingPhase1BooksCount: Int = 0,
+    val booksMissingPagesPhase2Count: Int = 0,
+    val booksPagesCheckedTotalCount: Int = 0,
+    val enrichedBooksTotalCount: Int = 0,
     val totalComicSeriesCount: Int = 0,
     val enrichedComicSeriesCount: Int = 0,
     val pendingComicSeriesCount: Int = 0,
     val bookStatusNote: String? = null,
     val comicStatusNote: String? = null
-)
+) {
+    val isBookActiveOrScheduled: Boolean get() = isBookRunning || isBookScheduled
+    val isComicActiveOrScheduled: Boolean get() = isComicRunning || isComicScheduled
+}
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SettingsViewModel(
@@ -81,59 +94,106 @@ class SettingsViewModel(
         .flatMapLatest { libraryRepository.observeRootFolders() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    private val _bookCancelledByUser = MutableStateFlow(false)
+    private val _comicCancelledByUser = MutableStateFlow(false)
+
+    private val userCancelFlags = combine(_bookCancelledByUser, _comicCancelledByUser) { bookCancelled, comicCancelled ->
+        bookCancelled to comicCancelled
+    }
+
     val autoBatchState: StateFlow<AutoBatchEnrichmentState> = combine(
         libraryRepository.observeBookBatchWork(),
         libraryRepository.observeComicSeriesBatchWork(),
         settingsRepository.settingsFlow,
-        databaseGeneration.flatMapLatest { libraryRepository.observeBatchEnrichmentStats() }
-    ) { bookInfos, comicInfos, appSettings, batchStats ->
+        databaseGeneration.flatMapLatest { libraryRepository.observeBatchEnrichmentStats() },
+        userCancelFlags
+    ) { bookInfos, comicInfos, appSettings, batchStats, (bookCancelledByUser, comicCancelledByUser) ->
         val runningBook = bookInfos.firstOrNull { it.state == WorkInfo.State.RUNNING }
-        val latestBook = runningBook ?: bookInfos.firstOrNull {
+        val scheduledBook = bookInfos.firstOrNull {
+            it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.BLOCKED
+        }
+        val latestBook = runningBook ?: scheduledBook ?: bookInfos.firstOrNull {
             it.state == WorkInfo.State.SUCCEEDED || it.state == WorkInfo.State.FAILED
         }
         val isBookRunning = runningBook != null
+        val isBookScheduled = !isBookRunning && scheduledBook != null
+        val isBookWaitingQuota = isBookScheduled && (
+            scheduledBook?.tags?.contains(BookBatchEnrichmentWorker.TAG_BOOK_BATCH_QUOTA_RETRY) == true ||
+                appSettings.bookBatchProcessedToday >= appSettings.bookBatchDailyLimit
+            )
+        val isBookPeriodicRunning = runningBook?.tags?.contains(BookBatchEnrichmentWorker.TAG_BOOK_BATCH_PERIODIC) == true
         val isBookPaused = isBookRunning && (
             appSettings.bookBatchPaused ||
                 runningBook.progress.getBoolean(BookBatchEnrichmentWorker.PROGRESS_PAUSED, false)
             )
+        val runningBookPhase = runningBook?.progress?.getString(BookBatchEnrichmentWorker.PROGRESS_PHASE)
+        val isBookInPhase2Pages = runningBookPhase == BookBatchEnrichmentWorker.PHASE_BACKFILL_PAGES ||
+            (batchStats.pendingPhase1BooksCount == 0 && batchStats.booksMissingPagesPhase2Count > 0)
+
         val bookNote = when {
-            isBookPaused -> "Lote de livros pausado — retome quando desejar."
-            isBookRunning -> "Enriquecendo livros pendentes (intervalo seguro 1,2s)…"
+            isBookPaused -> "Pausado pelo usuário"
+            isBookRunning && isBookInPhase2Pages ->
+                "Em andamento — Completando páginas: ${batchStats.booksPagesCheckedTotalCount} / ${batchStats.enrichedBooksTotalCount} livros"
+            isBookRunning -> "Em andamento — enriquecendo livros pendentes (1,2s/req)…"
+            isBookScheduled && isBookWaitingQuota -> "Agendado (aguardando cota)"
+            isBookScheduled -> "Agendado (aguardando rede/Wi-Fi)"
+            bookCancelledByUser -> "Pausado pelo usuário"
             latestBook != null -> latestBook.outputData.getString(BookBatchEnrichmentWorker.OUTPUT_NOTE)
                 ?.takeIf { it.isNotBlank() }
-            appSettings.bookBatchProcessedToday >= appSettings.bookBatchDailyLimit ->
+            bookInfos.any { it.state == WorkInfo.State.CANCELLED } -> "Pausado pelo usuário"
+            appSettings.bookBatchProcessedToday >= appSettings.bookBatchDailyLimit && batchStats.pendingBooksCount > 0 ->
                 "Limite diário de ${appSettings.bookBatchDailyLimit} livros atingido. Continua amanhã."
             else -> null
         }
 
         val runningComic = comicInfos.firstOrNull { it.state == WorkInfo.State.RUNNING }
-        val latestComic = runningComic ?: comicInfos.firstOrNull {
+        val scheduledComic = comicInfos.firstOrNull {
+            it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.BLOCKED
+        }
+        val latestComic = runningComic ?: scheduledComic ?: comicInfos.firstOrNull {
             it.state == WorkInfo.State.SUCCEEDED || it.state == WorkInfo.State.FAILED
         }
         val isComicRunning = runningComic != null
+        val isComicScheduled = !isComicRunning && scheduledComic != null
+        val isComicWaitingQuota = isComicScheduled &&
+            scheduledComic?.tags?.contains(ComicSeriesBatchEnrichmentWorker.TAG_COMIC_BATCH_QUOTA_RETRY) == true
         val isComicPaused = isComicRunning && (
             appSettings.comicBatchPaused ||
                 runningComic.progress.getBoolean(ComicSeriesBatchEnrichmentWorker.PROGRESS_PAUSED, false)
             )
         val comicNote = when {
-            isComicPaused -> "Lote de séries de HQs pausado."
-            isComicRunning -> "Consultando séries únicas na Comic Vine (1x por série)…"
+            isComicPaused -> "Pausado pelo usuário"
+            isComicRunning -> "Em andamento — consultando séries na Comic Vine (1x por série)…"
+            isComicScheduled && isComicWaitingQuota -> "Agendado (aguardando cota)"
+            isComicScheduled -> "Agendado (aguardando rede/Wi-Fi)"
+            comicCancelledByUser -> "Pausado pelo usuário"
             latestComic != null -> latestComic.outputData.getString(ComicSeriesBatchEnrichmentWorker.OUTPUT_NOTE)
                 ?.takeIf { it.isNotBlank() }
+            comicInfos.any { it.state == WorkInfo.State.CANCELLED } -> "Pausado pelo usuário"
             else -> null
         }
 
         AutoBatchEnrichmentState(
             autoDailyBookEnabled = appSettings.autoDailyBookEnrichment,
             isBookRunning = isBookRunning,
+            isBookScheduled = isBookScheduled,
+            isBookWaitingQuota = isBookWaitingQuota,
+            isBookPeriodicRunning = isBookPeriodicRunning,
             isBookPaused = isBookPaused,
+            isBookInPhase2Pages = isBookInPhase2Pages,
             isComicRunning = isComicRunning,
+            isComicScheduled = isComicScheduled,
+            isComicWaitingQuota = isComicWaitingQuota,
             isComicPaused = isComicPaused,
             booksProcessedToday = appSettings.bookBatchProcessedToday,
             bookDailyLimit = appSettings.bookBatchDailyLimit,
             totalBooksCount = batchStats.totalBooksCount,
             categorizedBooksCount = batchStats.categorizedBooksCount,
             pendingBooksCount = batchStats.pendingBooksCount,
+            pendingPhase1BooksCount = batchStats.pendingPhase1BooksCount,
+            booksMissingPagesPhase2Count = batchStats.booksMissingPagesPhase2Count,
+            booksPagesCheckedTotalCount = batchStats.booksPagesCheckedTotalCount,
+            enrichedBooksTotalCount = batchStats.enrichedBooksTotalCount,
             totalComicSeriesCount = batchStats.totalComicSeriesCount,
             enrichedComicSeriesCount = batchStats.enrichedComicSeriesCount,
             pendingComicSeriesCount = batchStats.pendingComicSeriesCount,
@@ -286,8 +346,14 @@ class SettingsViewModel(
                 _statusMessage.value = "Limite diário de ${current.bookDailyLimit} livros já atingido hoje."
                 return@launch
             }
+            _bookCancelledByUser.value = false
+            settingsRepository.setBookBatchPaused(false)
             libraryRepository.enqueueBookBatchEnrichmentNow()
-            _statusMessage.value = "Enriquecimento de livros iniciado em segundo plano."
+            _statusMessage.value = if (current.pendingPhase1BooksCount == 0 && current.booksMissingPagesPhase2Count > 0) {
+                "Preenchimento de páginas dos livros iniciado em segundo plano."
+            } else {
+                "Enriquecimento de livros iniciado em segundo plano."
+            }
         }
     }
 
@@ -299,9 +365,14 @@ class SettingsViewModel(
 
     fun cancelBookBatch() {
         viewModelScope.launch {
+            val isPeriodicRunning = autoBatchState.value.isBookPeriodicRunning
             settingsRepository.setBookBatchPaused(false)
-            libraryRepository.cancelBookBatchEnrichment()
-            _statusMessage.value = "Enriquecimento de livros cancelado."
+            libraryRepository.cancelBookBatchEnrichment(includePeriodic = isPeriodicRunning)
+            if (isPeriodicRunning) {
+                settingsRepository.setAutoDailyBookEnrichment(false)
+            }
+            _bookCancelledByUser.value = true
+            _statusMessage.value = "Enriquecimento de livros pausado pelo usuário."
         }
     }
 
@@ -312,6 +383,8 @@ class SettingsViewModel(
                 _statusMessage.value = "Todas as séries de quadrinhos já foram enriquecidas."
                 return@launch
             }
+            _comicCancelledByUser.value = false
+            settingsRepository.setComicBatchPaused(false)
             libraryRepository.enqueueComicSeriesBatchEnrichmentNow()
             _statusMessage.value = "Enriquecimento de séries de HQs iniciado (1 consulta por série)."
         }
@@ -327,7 +400,8 @@ class SettingsViewModel(
         viewModelScope.launch {
             settingsRepository.setComicBatchPaused(false)
             libraryRepository.cancelComicSeriesBatchEnrichment()
-            _statusMessage.value = "Enriquecimento de séries de HQs cancelado."
+            _comicCancelledByUser.value = true
+            _statusMessage.value = "Enriquecimento de séries de HQs pausado pelo usuário."
         }
     }
 

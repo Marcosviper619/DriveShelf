@@ -137,6 +137,18 @@ class DownloadWorker(
                 }
             }
 
+            // Local page-count fallback for downloaded PDF and CBZ when pageCount is missing
+            if (item.pageCount == null || item.pageCount <= 0) {
+                val countedPages = LocalCoverExtractor.countLocalPagesIfSupported(
+                    context = applicationContext,
+                    extension = item.extension,
+                    documentUri = savedUri
+                )
+                if (countedPages != null && countedPages > 0) {
+                    mediaItemDao.updatePageCount(driveFileId, countedPages)
+                }
+            }
+
             mediaItemDao.updateDownloadState(
                 driveFileId = driveFileId,
                 isDownloaded = true,

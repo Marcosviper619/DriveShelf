@@ -22,9 +22,11 @@ import java.time.ZonedDateTime
 import java.util.concurrent.TimeUnit
 
 /**
- * Dedicated background worker for Books-only batch enrichment:
- * - Processes strictly MediaCategory.LIVROS with metadataStatus == PENDING (or missing normalizedGenre).
- * - Uses MetadataEnricher (langRestrict=pt, Top-3 fusion, genre normalization) with safe 1.2s interval.
+ * Dedicated background worker for Books-only batch enrichment with 2-phase smart queue:
+ * - Phase 1 (highest priority): strictly MediaCategory.LIVROS with metadataStatus == PENDING.
+ * - Phase 2 (automatic page backfill): once zero PENDING books remain, processes already-enriched
+ *   books (`metadataStatus == FOUND`) with missing `pageCount` and `pageCountChecked == false`,
+ *   filling `pageCount` and any empty fields WITHOUT overwriting existing synopses or covers.
  * - Tracks daily counter + date (YYYY-MM-DD) in DataStore (default 800 books/day, configurable 200..900).
  * - On daily limit OR HTTP 429 / 403, ends cycle with Result.success and schedules continuation for tomorrow.
  */
@@ -41,6 +43,7 @@ class BookBatchEnrichmentWorker(
 
         var processedInRun = 0
         var enrichedInRun = 0
+        var activePhase = PHASE_PENDING
         var shouldRescheduleTomorrow = false
         var statusNote = ""
 
@@ -69,12 +72,20 @@ class BookBatchEnrichmentWorker(
                     break
                 }
 
-                val batch = mediaItemDao.getPendingOrUncategorizedBooks(
-                    limit = remainingToday.coerceAtMost(100)
-                )
-                if (batch.isEmpty()) {
-                    statusNote = "Todos os livros pendentes foram processados."
-                    break
+                val batchLimit = remainingToday.coerceAtMost(100)
+                val phase1Batch = mediaItemDao.getPendingBooksPhase1(limit = batchLimit)
+                val batch = if (phase1Batch.isNotEmpty()) {
+                    activePhase = PHASE_PENDING
+                    phase1Batch
+                } else {
+                    val phase2Batch = mediaItemDao.getEnrichedBooksMissingPagesPhase2(limit = batchLimit)
+                    if (phase2Batch.isNotEmpty()) {
+                        activePhase = PHASE_BACKFILL_PAGES
+                        phase2Batch
+                    } else {
+                        statusNote = "Todos os livros pendentes e contagens de páginas foram processados."
+                        break
+                    }
                 }
 
                 for (item in batch) {
@@ -100,6 +111,7 @@ class BookBatchEnrichmentWorker(
                                 PROGRESS_PROCESSED_TODAY to pausedSnap.bookBatchProcessedToday,
                                 PROGRESS_DAILY_LIMIT to pausedSnap.bookBatchDailyLimit,
                                 PROGRESS_ENRICHED to enrichedInRun,
+                                PROGRESS_PHASE to activePhase,
                                 PROGRESS_PAUSED to true
                             )
                         )
@@ -116,28 +128,49 @@ class BookBatchEnrichmentWorker(
 
                     val fresh = mediaItemDao.getByDriveFileId(item.driveFileId) ?: continue
                     if (fresh.category != MediaCategory.LIVROS) continue
-                    val needsWork = fresh.metadataStatus == MetadataStatus.PENDING ||
-                        (fresh.normalizedGenre.isBlank() &&
-                            fresh.metadataStatus != MetadataStatus.MANUAL &&
-                            fresh.metadataStatus != MetadataStatus.NOT_FOUND)
-                    if (!needsWork) continue
 
-                    val didEnrich = try {
-                        metadataEnricher.enrichSingleItem(
-                            item = fresh,
-                            force = fresh.metadataStatus != MetadataStatus.PENDING,
-                            respectRateLimit = true,
-                            abortOnRateLimit = true,
-                            minIntervalOverrideMs = SAFE_BOOK_INTERVAL_MS
-                        )
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: RateLimitExceededException) {
-                        shouldRescheduleTomorrow = true
-                        statusNote = e.message ?: "Cota da Google Books API atingida (HTTP 429/403). Reagendado para amanhã."
-                        break
-                    } catch (_: Exception) {
-                        false
+                    val didEnrich = if (activePhase == PHASE_PENDING) {
+                        if (fresh.metadataStatus != MetadataStatus.PENDING) continue
+                        try {
+                            metadataEnricher.enrichSingleItem(
+                                item = fresh,
+                                force = false,
+                                respectRateLimit = true,
+                                abortOnRateLimit = true,
+                                minIntervalOverrideMs = SAFE_BOOK_INTERVAL_MS
+                            )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: RateLimitExceededException) {
+                            shouldRescheduleTomorrow = true
+                            statusNote = e.message ?: "Cota da Google Books API atingida (HTTP 429/403). Reagendado para amanhã."
+                            break
+                        } catch (_: Exception) {
+                            false
+                        }
+                    } else {
+                        if (fresh.metadataStatus != MetadataStatus.FOUND ||
+                            fresh.pageCountChecked ||
+                            (fresh.pageCount != null && fresh.pageCount > 0)
+                        ) {
+                            continue
+                        }
+                        try {
+                            metadataEnricher.backfillBookPageCountPhase2(
+                                item = fresh,
+                                respectRateLimit = true,
+                                abortOnRateLimit = true,
+                                minIntervalOverrideMs = SAFE_BOOK_INTERVAL_MS
+                            )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: RateLimitExceededException) {
+                            shouldRescheduleTomorrow = true
+                            statusNote = e.message ?: "Cota da Google Books API atingida (HTTP 429/403). Reagendado para amanhã."
+                            break
+                        } catch (_: Exception) {
+                            false
+                        }
                     }
 
                     if (didEnrich) enrichedInRun++
@@ -145,14 +178,19 @@ class BookBatchEnrichmentWorker(
 
                     val todayCount = settingsRepository.incrementBookBatchProcessedToday()
                     val dailyLimit = settingsRepository.getSnapshot().bookBatchDailyLimit
+                    val notifTitle = if (activePhase == PHASE_BACKFILL_PAGES) {
+                        "Completando páginas de Livros"
+                    } else {
+                        "Enriquecimento de Livros"
+                    }
 
                     setForeground(
                         NotificationHelper.buildDataSyncForegroundInfo(
                             context = applicationContext,
                             notificationId = NotificationHelper.NOTIF_ID_BOOK_BATCH,
                             channelId = NotificationHelper.CHANNEL_METADATA,
-                            title = "Enriquecimento de Livros",
-                            content = "Livros hoje: $todayCount / $dailyLimit • $enrichedInRun enriquecidos",
+                            title = notifTitle,
+                            content = "Livros hoje: $todayCount / $dailyLimit • $enrichedInRun atualizados",
                             workId = id,
                             progress = todayCount,
                             max = dailyLimit.coerceAtLeast(1),
@@ -164,6 +202,7 @@ class BookBatchEnrichmentWorker(
                             PROGRESS_PROCESSED_TODAY to todayCount,
                             PROGRESS_DAILY_LIMIT to dailyLimit,
                             PROGRESS_ENRICHED to enrichedInRun,
+                            PROGRESS_PHASE to activePhase,
                             PROGRESS_PAUSED to false
                         )
                     )
@@ -205,12 +244,18 @@ class BookBatchEnrichmentWorker(
         const val PERIODIC_WORK_NAME = "driveshelf_book_batch_daily_periodic"
         const val NEXT_DAY_WORK_NAME = "driveshelf_book_batch_next_day"
         const val TAG_BOOK_BATCH = "driveshelf_tag_book_batch"
+        const val TAG_BOOK_BATCH_PERIODIC = "driveshelf_tag_book_batch_periodic"
+        const val TAG_BOOK_BATCH_QUOTA_RETRY = "driveshelf_tag_book_batch_quota_retry"
+
+        const val PHASE_PENDING = "PHASE_PENDING"
+        const val PHASE_BACKFILL_PAGES = "PHASE_BACKFILL_PAGES"
 
         const val SAFE_BOOK_INTERVAL_MS = 1200L
 
         const val PROGRESS_PROCESSED_TODAY = "processed_today"
         const val PROGRESS_DAILY_LIMIT = "daily_limit"
         const val PROGRESS_ENRICHED = "enriched"
+        const val PROGRESS_PHASE = "phase"
         const val PROGRESS_PAUSED = "paused"
         const val OUTPUT_PROCESSED_RUN = "processed_run"
         const val OUTPUT_RESCHEDULED = "rescheduled"
@@ -235,6 +280,7 @@ class BookBatchEnrichmentWorker(
                 .setInitialDelay(delayMinutes, TimeUnit.MINUTES)
                 .setConstraints(constraints)
                 .addTag(TAG_BOOK_BATCH)
+                .addTag(TAG_BOOK_BATCH_QUOTA_RETRY)
                 .build()
 
             WorkManager.getInstance(context).enqueueUniqueWork(

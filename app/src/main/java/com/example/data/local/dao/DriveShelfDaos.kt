@@ -76,6 +76,10 @@ data class BatchEnrichmentStats(
     val totalBooksCount: Int = 0,
     val categorizedBooksCount: Int = 0,
     val pendingBooksCount: Int = 0,
+    val pendingPhase1BooksCount: Int = 0,
+    val booksMissingPagesPhase2Count: Int = 0,
+    val booksPagesCheckedTotalCount: Int = 0,
+    val enrichedBooksTotalCount: Int = 0,
     val totalComicSeriesCount: Int = 0,
     val enrichedComicSeriesCount: Int = 0,
     val pendingComicSeriesCount: Int = 0
@@ -89,6 +93,7 @@ data class MetadataCatalogRecord(
     val seriesName: String,
     val genre: String,
     val synopsis: String,
+    val pageCount: Int? = null,
     val rating: Float?,
     val ratingsCount: Int,
     val remoteCoverUrl: String?,
@@ -189,6 +194,30 @@ interface MediaItemDao {
         """
         SELECT * FROM media_items
         WHERE category = 'LIVROS'
+          AND metadataStatus = 'PENDING'
+        ORDER BY displayTitle COLLATE NOCASE ASC
+        LIMIT :limit
+        """
+    )
+    suspend fun getPendingBooksPhase1(limit: Int = 100): List<MediaItemEntity>
+
+    @Query(
+        """
+        SELECT * FROM media_items
+        WHERE category = 'LIVROS'
+          AND metadataStatus = 'FOUND'
+          AND (pageCount IS NULL OR pageCount <= 0)
+          AND pageCountChecked = 0
+        ORDER BY displayTitle COLLATE NOCASE ASC
+        LIMIT :limit
+        """
+    )
+    suspend fun getEnrichedBooksMissingPagesPhase2(limit: Int = 100): List<MediaItemEntity>
+
+    @Query(
+        """
+        SELECT * FROM media_items
+        WHERE category = 'LIVROS'
           AND (
               metadataStatus = 'PENDING'
               OR (normalizedGenre = '' AND metadataStatus != 'NOT_FOUND' AND metadataStatus != 'MANUAL')
@@ -235,6 +264,8 @@ interface MediaItemDao {
             genres = CASE WHEN :genre != '' AND genres = '' THEN :genre ELSE genres END,
             normalizedGenre = CASE WHEN :genre != '' THEN :genre ELSE normalizedGenre END,
             synopsis = CASE WHEN :synopsis != '' THEN :synopsis ELSE synopsis END,
+            pageCount = COALESCE(:pageCount, pageCount),
+            pageCountChecked = CASE WHEN (:pageCount IS NOT NULL AND :pageCount > 0) THEN 1 ELSE pageCountChecked END,
             averageRating = COALESCE(:rating, averageRating),
             ratingsCount = CASE WHEN :ratingsCount > 0 THEN :ratingsCount ELSE ratingsCount END,
             remoteCoverUrl = COALESCE(:remoteCoverUrl, remoteCoverUrl),
@@ -252,6 +283,7 @@ interface MediaItemDao {
         seriesName: String,
         genre: String,
         synopsis: String,
+        pageCount: Int?,
         rating: Float?,
         ratingsCount: Int,
         remoteCoverUrl: String?,
@@ -273,6 +305,7 @@ interface MediaItemDao {
                     seriesName = rec.seriesName,
                     genre = rec.genre,
                     synopsis = rec.synopsis,
+                    pageCount = rec.pageCount,
                     rating = rec.rating,
                     ratingsCount = rec.ratingsCount,
                     remoteCoverUrl = rec.remoteCoverUrl,
@@ -417,6 +450,46 @@ interface MediaItemDao {
     @Query(
         """
         UPDATE media_items SET
+            pageCount = :pageCount,
+            pageCountChecked = CASE WHEN :pageCount IS NOT NULL AND :pageCount > 0 THEN 1 ELSE pageCountChecked END
+        WHERE driveFileId = :driveFileId
+        """
+    )
+    suspend fun updatePageCount(driveFileId: String, pageCount: Int?)
+
+    @Query("UPDATE media_items SET pageCountChecked = 1 WHERE driveFileId = :driveFileId")
+    suspend fun markPageCountChecked(driveFileId: String)
+
+    @Query(
+        """
+        UPDATE media_items SET
+            pageCount = CASE WHEN (pageCount IS NULL OR pageCount <= 0) AND :pageCount IS NOT NULL AND :pageCount > 0 THEN :pageCount ELSE pageCount END,
+            pageCountChecked = 1,
+            averageRating = CASE WHEN averageRating IS NULL OR averageRating <= 0 THEN COALESCE(:averageRating, averageRating) ELSE averageRating END,
+            ratingsCount = CASE WHEN ratingsCount <= 0 AND :ratingsCount > 0 THEN :ratingsCount ELSE ratingsCount END,
+            genres = CASE WHEN genres = '' AND :genres != '' THEN :genres ELSE genres END,
+            normalizedGenre = CASE WHEN normalizedGenre = '' AND :normalizedGenre != '' THEN :normalizedGenre ELSE normalizedGenre END,
+            publisher = CASE WHEN publisher = '' AND :publisher != '' THEN :publisher ELSE publisher END,
+            publishedYear = COALESCE(publishedYear, :publishedYear),
+            metadataLastAttemptAt = :attemptAt
+        WHERE driveFileId = :driveFileId
+        """
+    )
+    suspend fun backfillMissingBookFieldsPhase2(
+        driveFileId: String,
+        pageCount: Int?,
+        averageRating: Float?,
+        ratingsCount: Int,
+        genres: String,
+        normalizedGenre: String,
+        publisher: String,
+        publishedYear: Int?,
+        attemptAt: Long = System.currentTimeMillis()
+    )
+
+    @Query(
+        """
+        UPDATE media_items SET
             displayTitle = :displayTitle,
             authors = :authors,
             synopsis = :synopsis,
@@ -424,6 +497,8 @@ interface MediaItemDao {
             normalizedGenre = CASE WHEN :normalizedGenre != '' THEN :normalizedGenre ELSE normalizedGenre END,
             publisher = :publisher,
             publishedYear = :publishedYear,
+            pageCount = COALESCE(:pageCount, pageCount),
+            pageCountChecked = CASE WHEN :markPageCountChecked = 1 OR (:pageCount IS NOT NULL AND :pageCount > 0) THEN 1 ELSE pageCountChecked END,
             averageRating = :averageRating,
             ratingsCount = :ratingsCount,
             remoteCoverUrl = COALESCE(:remoteCoverUrl, remoteCoverUrl),
@@ -441,6 +516,8 @@ interface MediaItemDao {
         normalizedGenre: String,
         publisher: String,
         publishedYear: Int?,
+        pageCount: Int? = null,
+        markPageCountChecked: Boolean = false,
         averageRating: Float?,
         ratingsCount: Int,
         remoteCoverUrl: String?,
@@ -589,7 +666,11 @@ interface MediaItemDao {
         SELECT
             COALESCE(SUM(CASE WHEN category = 'LIVROS' THEN 1 ELSE 0 END), 0) AS totalBooksCount,
             COALESCE(SUM(CASE WHEN category = 'LIVROS' AND metadataStatus IN ('FOUND', 'MANUAL') AND normalizedGenre != '' THEN 1 ELSE 0 END), 0) AS categorizedBooksCount,
-            COALESCE(SUM(CASE WHEN category = 'LIVROS' AND (metadataStatus = 'PENDING' OR (normalizedGenre = '' AND metadataStatus != 'NOT_FOUND' AND metadataStatus != 'MANUAL')) THEN 1 ELSE 0 END), 0) AS pendingBooksCount,
+            COALESCE(SUM(CASE WHEN category = 'LIVROS' AND (metadataStatus = 'PENDING' OR (metadataStatus = 'FOUND' AND (pageCount IS NULL OR pageCount <= 0) AND pageCountChecked = 0)) THEN 1 ELSE 0 END), 0) AS pendingBooksCount,
+            COALESCE(SUM(CASE WHEN category = 'LIVROS' AND metadataStatus = 'PENDING' THEN 1 ELSE 0 END), 0) AS pendingPhase1BooksCount,
+            COALESCE(SUM(CASE WHEN category = 'LIVROS' AND metadataStatus = 'FOUND' AND (pageCount IS NULL OR pageCount <= 0) AND pageCountChecked = 0 THEN 1 ELSE 0 END), 0) AS booksMissingPagesPhase2Count,
+            COALESCE(SUM(CASE WHEN category = 'LIVROS' AND metadataStatus = 'FOUND' AND (pageCountChecked = 1 OR (pageCount IS NOT NULL AND pageCount > 0)) THEN 1 ELSE 0 END), 0) AS booksPagesCheckedTotalCount,
+            COALESCE(SUM(CASE WHEN category = 'LIVROS' AND metadataStatus = 'FOUND' THEN 1 ELSE 0 END), 0) AS enrichedBooksTotalCount,
             COUNT(DISTINCT CASE WHEN category = 'QUADRINHOS' THEN CASE WHEN seriesGroupName != '' THEN LOWER(seriesGroupName) ELSE parentFolderId END END) AS totalComicSeriesCount,
             COUNT(DISTINCT CASE WHEN category = 'QUADRINHOS' AND metadataStatus IN ('FOUND', 'MANUAL') THEN CASE WHEN seriesGroupName != '' THEN LOWER(seriesGroupName) ELSE parentFolderId END END) AS enrichedComicSeriesCount,
             COUNT(DISTINCT CASE WHEN category = 'QUADRINHOS' AND metadataStatus = 'PENDING' THEN CASE WHEN seriesGroupName != '' THEN LOWER(seriesGroupName) ELSE parentFolderId END END) AS pendingComicSeriesCount

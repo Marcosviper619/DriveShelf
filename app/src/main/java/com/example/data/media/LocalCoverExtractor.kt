@@ -51,6 +51,47 @@ object LocalCoverExtractor {
     }
 
     /**
+     * Counts real pages directly from a downloaded local SAF file:
+     * - `.pdf`: uses Android `PdfRenderer.pageCount`
+     * - `.cbz`: counts image entries inside the ZIP archive (excluding `__MACOSX`)
+     */
+    suspend fun countLocalPagesIfSupported(
+        context: Context,
+        extension: String,
+        documentUri: Uri
+    ): Int? = withContext(Dispatchers.IO) {
+        when (extension.lowercase()) {
+            "pdf" -> runCatching {
+                context.contentResolver.openFileDescriptor(documentUri, "r")?.use { pfd ->
+                    PdfRenderer(pfd).use { renderer ->
+                        renderer.pageCount.takeIf { it > 0 }
+                    }
+                }
+            }.getOrNull()
+
+            "cbz" -> runCatching {
+                var imageCount = 0
+                context.contentResolver.openInputStream(documentUri)?.use { input ->
+                    ZipInputStream(input).use { zis ->
+                        var entry = zis.nextEntry
+                        while (entry != null) {
+                            val name = entry.name
+                            if (!entry.isDirectory && isImageFile(name) && !name.contains("__MACOSX")) {
+                                imageCount++
+                            }
+                            zis.closeEntry()
+                            entry = zis.nextEntry
+                        }
+                    }
+                }
+                imageCount.takeIf { it > 0 }
+            }.getOrNull()
+
+            else -> null
+        }
+    }
+
+    /**
      * On-demand partial extractor for remote `.cbz` archives in Google Drive:
      * Opens the HTTP stream via Drive API, reads only the 1st image entry (or 2nd if the 1st is
      * mostly white/black) via ZipInputStream, and immediately aborts/closes the response body

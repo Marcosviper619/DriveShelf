@@ -114,6 +114,7 @@ data class MetadataCandidate(
     val synopsis: String,
     val genres: String,
     val publishedYear: Int?,
+    val pageCount: Int? = null,
     val averageRating: Float?,
     val ratingsCount: Int,
     val coverUrl: String?,

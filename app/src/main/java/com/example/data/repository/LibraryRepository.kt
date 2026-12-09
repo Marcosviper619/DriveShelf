@@ -23,6 +23,8 @@ import com.example.data.local.entity.FolderEntity
 import com.example.data.local.entity.MediaItemEntity
 import com.example.data.local.entity.RootFolderEntity
 import com.example.data.local.entity.SeriesEntity
+import android.net.Uri
+import com.example.data.media.LocalCoverExtractor
 import com.example.data.metadata.MetadataEnricher
 import com.example.data.remote.drive.DriveApiService
 import com.example.data.remote.drive.DriveFileDto
@@ -37,6 +39,7 @@ import com.example.workers.DownloadWorker
 import com.example.workers.DriveSyncWorker
 import com.example.workers.MetadataBatchWorker
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import java.util.concurrent.TimeUnit
 
 class LibraryRepository(
@@ -290,7 +293,7 @@ class LibraryRepository(
 
             val periodicRequest = PeriodicWorkRequestBuilder<BookBatchEnrichmentWorker>(24L, TimeUnit.HOURS)
                 .setConstraints(constraints)
-                .addTag(BookBatchEnrichmentWorker.TAG_BOOK_BATCH)
+                .addTag(BookBatchEnrichmentWorker.TAG_BOOK_BATCH_PERIODIC)
                 .build()
 
             workManager.enqueueUniquePeriodicWork(
@@ -300,17 +303,29 @@ class LibraryRepository(
             )
         } else {
             workManager.cancelUniqueWork(BookBatchEnrichmentWorker.PERIODIC_WORK_NAME)
+            workManager.cancelAllWorkByTag(BookBatchEnrichmentWorker.TAG_BOOK_BATCH_PERIODIC)
             workManager.cancelUniqueWork(BookBatchEnrichmentWorker.NEXT_DAY_WORK_NAME)
         }
     }
 
-    fun cancelBookBatchEnrichment() {
+    fun cancelBookBatchEnrichment(includePeriodic: Boolean = false) {
         workManager.cancelUniqueWork(BookBatchEnrichmentWorker.UNIQUE_WORK_NAME)
         workManager.cancelUniqueWork(BookBatchEnrichmentWorker.NEXT_DAY_WORK_NAME)
+        workManager.cancelAllWorkByTag(BookBatchEnrichmentWorker.TAG_BOOK_BATCH)
+        workManager.cancelAllWorkByTag(BookBatchEnrichmentWorker.TAG_BOOK_BATCH_QUOTA_RETRY)
+        if (includePeriodic) {
+            workManager.cancelUniqueWork(BookBatchEnrichmentWorker.PERIODIC_WORK_NAME)
+            workManager.cancelAllWorkByTag(BookBatchEnrichmentWorker.TAG_BOOK_BATCH_PERIODIC)
+        }
     }
 
-    fun observeBookBatchWork(): Flow<List<WorkInfo>> =
-        workManager.getWorkInfosByTagFlow(BookBatchEnrichmentWorker.TAG_BOOK_BATCH)
+    fun observeBookBatchWork(): Flow<List<WorkInfo>> = combine(
+        workManager.getWorkInfosByTagFlow(BookBatchEnrichmentWorker.TAG_BOOK_BATCH),
+        workManager.getWorkInfosForUniqueWorkFlow(BookBatchEnrichmentWorker.PERIODIC_WORK_NAME)
+    ) { taggedInfos, periodicInfos ->
+        val runningPeriodic = periodicInfos.filter { it.state == WorkInfo.State.RUNNING }
+        (taggedInfos + runningPeriodic).distinctBy { it.id }
+    }
 
     suspend fun enqueueComicSeriesBatchEnrichmentNow() {
         val wifiOnly = settingsRepository.getSnapshot().wifiOnlySyncAndDownloads
@@ -333,6 +348,8 @@ class LibraryRepository(
     fun cancelComicSeriesBatchEnrichment() {
         workManager.cancelUniqueWork(ComicSeriesBatchEnrichmentWorker.UNIQUE_WORK_NAME)
         workManager.cancelUniqueWork(ComicSeriesBatchEnrichmentWorker.NEXT_HOUR_WORK_NAME)
+        workManager.cancelAllWorkByTag(ComicSeriesBatchEnrichmentWorker.TAG_COMIC_BATCH)
+        workManager.cancelAllWorkByTag(ComicSeriesBatchEnrichmentWorker.TAG_COMIC_BATCH_QUOTA_RETRY)
     }
 
     fun observeComicSeriesBatchWork(): Flow<List<WorkInfo>> =
@@ -390,6 +407,7 @@ class LibraryRepository(
         genres: String,
         publisher: String,
         publishedYear: Int?,
+        pageCount: Int? = null,
         averageRating: Float?,
         ratingsCount: Int,
         remoteCoverUrl: String?
@@ -402,10 +420,33 @@ class LibraryRepository(
             genres = genres,
             publisher = publisher,
             publishedYear = publishedYear,
+            pageCount = pageCount,
             averageRating = averageRating,
             ratingsCount = ratingsCount,
             remoteCoverUrl = remoteCoverUrl
         )
+    }
+
+    /**
+     * Local fallback for downloaded PDF and CBZ items without pageCount:
+     * counts real pages from the local SAF document and persists to Room.
+     */
+    suspend fun countAndSaveLocalPageCountIfMissing(item: MediaItemEntity): Int? {
+        if (item.pageCount != null && item.pageCount > 0) return item.pageCount
+        if (!item.isDownloaded || item.localDocumentUri.isNullOrBlank()) return null
+        val ext = item.extension.lowercase()
+        if (ext != "pdf" && ext != "cbz") return null
+
+        val uri = runCatching { Uri.parse(item.localDocumentUri) }.getOrNull() ?: return null
+        val counted = LocalCoverExtractor.countLocalPagesIfSupported(
+            context = context,
+            extension = ext,
+            documentUri = uri
+        )
+        if (counted != null && counted > 0) {
+            db.mediaItemDao().updatePageCount(item.driveFileId, counted)
+        }
+        return counted
     }
 
     // ---- Local Download Actions ----

@@ -191,6 +191,7 @@ class ComicSeriesBatchEnrichmentWorker(
         const val UNIQUE_WORK_NAME = "driveshelf_comic_series_batch_enrichment"
         const val NEXT_HOUR_WORK_NAME = "driveshelf_comic_series_batch_next_hour"
         const val TAG_COMIC_BATCH = "driveshelf_tag_comic_batch"
+        const val TAG_COMIC_BATCH_QUOTA_RETRY = "driveshelf_tag_comic_batch_quota_retry"
 
         const val SAFE_COMIC_VINE_INTERVAL_MS = 1500L
         const val MAX_SERIES_PER_HOUR = 180
@@ -213,6 +214,7 @@ class ComicSeriesBatchEnrichmentWorker(
                 .setInitialDelay(61L, TimeUnit.MINUTES)
                 .setConstraints(constraints)
                 .addTag(TAG_COMIC_BATCH)
+                .addTag(TAG_COMIC_BATCH_QUOTA_RETRY)
                 .build()
 
             WorkManager.getInstance(context).enqueueUniqueWork(

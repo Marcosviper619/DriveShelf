@@ -186,6 +186,7 @@ class MetadataCatalogManager(
         var seriesName = ""
         var genre = ""
         var synopsis = ""
+        var pageCount: Int? = null
         var rating: Float? = null
         var ratingsCount = 0
         var remoteCoverUrl: String? = null
@@ -206,6 +207,7 @@ class MetadataCatalogManager(
                 "seriesName", "seriesGroupName" -> seriesName = reader.nextString().trim()
                 "genre", "normalizedGenre" -> genre = reader.nextString().trim()
                 "synopsis" -> synopsis = reader.nextString().trim()
+                "pageCount" -> pageCount = runCatching { reader.nextInt() }.getOrNull()?.takeIf { it > 0 }
                 "rating", "averageRating" -> rating = runCatching { reader.nextDouble().toFloat() }.getOrNull()
                 "ratingsCount" -> ratingsCount = runCatching { reader.nextInt() }.getOrDefault(0)
                 "remoteCoverUrl" -> remoteCoverUrl = reader.nextString().trim().takeIf { it.isNotBlank() }
@@ -231,6 +233,7 @@ class MetadataCatalogManager(
             seriesName = seriesName,
             genre = genre,
             synopsis = synopsis,
+            pageCount = pageCount,
             rating = rating,
             ratingsCount = ratingsCount,
             remoteCoverUrl = remoteCoverUrl,
@@ -272,6 +275,12 @@ class MetadataCatalogManager(
                         writer.name("seriesName").value(item.seriesGroupName)
                         writer.name("genre").value(item.normalizedGenre.ifBlank { item.genres })
                         writer.name("synopsis").value(item.synopsis)
+                        val validPages = item.pageCount?.takeIf { it > 0 }
+                        if (validPages != null) {
+                            writer.name("pageCount").value(validPages.toLong())
+                        } else {
+                            writer.name("pageCount").nullValue()
+                        }
                         if (item.averageRating != null) {
                             writer.name("rating").value(item.averageRating.toDouble())
                         } else {

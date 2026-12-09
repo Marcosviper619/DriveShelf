@@ -26,6 +26,7 @@ data class GoogleBookVolumeInfo(
     @Json(name = "publishedDate") val publishedDate: String? = null,
     @Json(name = "description") val description: String? = null,
     @Json(name = "categories") val categories: List<String>? = null,
+    @Json(name = "pageCount") val pageCount: Int? = null,
     @Json(name = "averageRating") val averageRating: Float? = null,
     @Json(name = "ratingsCount") val ratingsCount: Int? = null,
     @Json(name = "imageLinks") val imageLinks: GoogleBookImageLinks? = null
@@ -54,7 +55,7 @@ interface GoogleBooksApiService {
     companion object {
         const val BASE_URL = "https://www.googleapis.com/"
         const val DEFAULT_FIELDS =
-            "items(volumeInfo(title,authors,publisher,publishedDate,description,categories,averageRating,ratingsCount,imageLinks))"
+            "items(volumeInfo(title,authors,publisher,publishedDate,description,categories,pageCount,averageRating,ratingsCount,imageLinks))"
     }
 }
 
@@ -73,6 +74,7 @@ data class OpenLibraryDoc(
     @Json(name = "publisher") val publisher: List<String>? = null,
     @Json(name = "subject") val subject: List<String>? = null,
     @Json(name = "cover_i") val coverId: Long? = null,
+    @Json(name = "number_of_pages_median") val numberOfPagesMedian: Int? = null,
     @Json(name = "ratings_average") val ratingsAverage: Float? = null,
     @Json(name = "ratings_count") val ratingsCount: Int? = null
 )

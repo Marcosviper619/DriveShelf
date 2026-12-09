@@ -181,7 +181,7 @@ class AppUpdater(
                     if (!response.isSuccessful) {
                         if (manual) {
                             val msg = if (response.code == 404) {
-                                "Nenhuma release publicada ainda em ${UpdateConfig.GITHUB_OWNER}/${UpdateConfig.GITHUB_REPO}."
+                                "Nenhuma versão publicada ainda em ${UpdateConfig.GITHUB_OWNER}/${UpdateConfig.GITHUB_REPO}."
                             } else {
                                 "Erro HTTP ${response.code} ao verificar atualizações."
                             }

@@ -1,6 +1,6 @@
 # DriveShelf — Contexto Vivo do Projeto (`AI_CONTEXT.md`)
 
-> **REGRA DE MANUTENÇÃO CONTÍNUA (IA / DEV):** A cada nova feature, correção ou refatoração feita no código, atualize as seções **Funcionalidades Implementadas**, **Mapa dos Arquivos Principais** e **Últimas Alterações** neste mesmo commit para manter o documento sempre sincronizado com o estado real do repositório.
+> **REGRA DE MANUTENÇÃO CONTÍNUA (IA / DEV):** A cada nova feature, correção ou refatoração feita no código: (1) atualize as seções **Funcionalidades Implementadas**, **Mapa dos Arquivos Principais** e **Últimas Alterações** neste arquivo (`AI_CONTEXT.md`), e (2) adicione os tópicos amigáveis ao usuário final no topo do **`CHANGELOG_PT.md` sempre em Português (PT-BR)** (sem jargões técnicos em inglês).
 
 ---
 
@@ -11,14 +11,14 @@
 - **Repositório GitHub:** `Marcosviper619/DriveShelf` (público).
 - **Versionamento CI:** `versionCode = GITHUB_RUN_NUMBER` (fallback `1`) e `versionName = "1.0.<run_number>"` (`1.0.0-local` local).
 - **Assinatura:** `debugConfig` usa `debug.keystore` fixa no GitHub Actions via secret `DEBUG_KEYSTORE_BASE64` (preservando SHA-1 constante para OAuth).
-- **Auto-Update:** In-app via GitHub Releases (`version.json` + `DriveShelf.apk`), com modal antes de atualizar e tela "O que mudou" após atualizar (`assets/whats_new.json`).
+- **Auto-Update & Changelog PT-BR:** In-app via GitHub Releases (`version.json` + `DriveShelf.apk`), com modal "Atualização disponível" ("O que vai mudar") e tela "Novidades desta versão" ("O que mudou") 100% em PT-BR alimentados automaticamente a partir do `CHANGELOG_PT.md` (com fallback em português no CI).
 
 ---
 
 ## 2. Arquitetura e Bibliotecas
 - **Arquitetura:** MVVM + Repository + Kotlin Coroutines/Flow + **DI manual via `AppContainer`** (**sem Hilt/Dagger** para manter KSP rápido e sem conflitos).
 - **UI:** Jetpack Compose + Material 3 (Temas Escuro Carvão e AMOLED Preto Puro com acento âmbar editorial), Navigation Compose, Edge-to-Edge.
-- **Persistência:** Room v3 (`driveshelf_catalog.db`, migrações não destrutivas `1->2` e `2->3`) + tabela virtual `@Fts4` (`media_items_fts`) + índices em `category`, `parentFolderId`, `seriesId`, `seriesGroupName`, `normalizedGenre`, `isDownloaded`, `metadataStatus`, `averageRating`, `modifiedTime`.
+- **Persistência:** Room v5 (`driveshelf_catalog.db`, migrações não destrutivas `1->2`, `2->3`, `3->4` e `4->5` adicionando `pageCount` e `pageCountChecked`) + tabela virtual `@Fts4` (`media_items_fts`) + índices em `category`, `parentFolderId`, `seriesId`, `seriesGroupName`, `normalizedGenre`, `isDownloaded`, `metadataStatus`, `averageRating`, `modifiedTime`.
 - **Paginação & Preferências:** Paging 3 (`pageSize=40`, `maxSize=200`) + DataStore Preferences (`driveshelf_prefs`).
 - **Background:** WorkManager com `DriveShelfWorkerFactory` customizada (`WorkManagerInitializer` desabilitado no `AndroidManifest.xml`).
 - **Rede & Mídia:** Retrofit + OkHttp + Moshi (KSP), Coil (cache em disco de 400 MB, `RGB_565` na grade e `ARGB_8888` nos detalhes), Google Play Services Auth (`Identity.getAuthorizationClient()`), Secrets Gradle Plugin (`.env` / `.env.example` com sentinela `UNSET`).
@@ -37,12 +37,13 @@
 
 ## 4. Motor de Metadados e Capas
 - **Chaves de API:** `GOOGLE_BOOKS_API_KEY` e `COMIC_VINE_API_KEY` injetadas no build via GitHub Secrets (`BuildConfig`, fallback `UNSET`, nunca commitar valores) com sobrescrita opcional nas Configurações.
-- **Estratégia Google Books + Open Library:** Cliente HTTP rápido (`4s`/`5s`), `maxResults=3`, máscara explícita de `fields`, prioridade `langRestrict=pt` com fusão inteligente dos Top 3 resultados; Open Library só é consultada se faltar capa ou sinopse.
+- **Estratégia Google Books + Open Library:** Cliente HTTP rápido (`4s`/`5s`), `maxResults=3`, máscara explícita de `fields` incluindo `pageCount`, prioridade `langRestrict=pt` com fusão inteligente dos Top 3 resultados (pegando o primeiro `pageCount > 0` válido); Open Library só é consultada se faltar capa ou sinopse. Fallback local automático conta páginas reais via `PdfRenderer` (`.pdf`) e `ZipInputStream` (`.cbz`) quando o arquivo está baixado offline.
 - **Comic Vine & Cache de Série:** `User-Agent` obrigatório, `field_list` enxuto e cache em Room (`SeriesEntity` + siblings por `seriesGroupName`) — abrir edições seguintes da mesma série consome 0 chamadas HTTP.
 - **Capas em Alta Resolução (`CoverUrlOptimizer`):** Drive `=s600` (grade) / `=s800` (detalhes); Google Books `zoom=2` (grade) / `zoom=0` (detalhes, com fallback automático para `zoom=1`); Comic Vine `medium_url` / `super_url`. Fallback parcial via streaming de 1ª/2ª página para `.cbz` sem capa.
 - **Enriquecimento em Lote & Viewport Prefetching:**
-  - `BookBatchEnrichmentWorker`: processa apenas `LIVROS` pendentes/sem gênero com intervalo seguro de 1,2s, cota diária no DataStore (padrão 800/dia, ajustável 200–900), `PeriodicWorkRequest` diário opcional, respeito ao Wi-Fi e reagendamento automático para o dia seguinte em HTTP 429/403 ou ao atingir o limite.
+  - `BookBatchEnrichmentWorker`: fila inteligente em 2 fases — **Fase 1** processa exclusivamente `LIVROS` com `metadataStatus == PENDING` (1,2s/req, cota diária 800/dia ajustável 200–900, `PeriodicWorkRequest` diário opcional, Wi-Fi e reagendamento em HTTP 429/403); **Fase 2** (automática ao zerar `PENDING`) completa `pageCount` (e campos ainda vazios, sem sobrescrever sinopse/capa) nos livros já enriquecidos (`FOUND`) sem páginas e marca `pageCountChecked = true` para nunca repetir consultas.
   - `ComicSeriesBatchEnrichmentWorker`: agrupa `QUADRINHOS` pendentes por série única (1 consulta Comic Vine/série, intervalo 1,5s, máximo 180 séries/hora), propaga gênero/editora/sinopse a todas as edições e reagenda para a próxima hora em HTTP 420/429.
+  - Cancelamento real em Configurações: observa `RUNNING`, `ENQUEUED` e `BLOCKED` de ambos os workers, exibe status claro (`"Em andamento"` / `"Agendado (aguardando cota)"` / `"Pausado pelo usuário"`) e mantém o botão **"Cancelar / Pausar"** sempre ativo cancelando unique works e tags (execuções ativas e reagendamentos futuros).
   - Viewport prefetching controlado (debounce 400 ms) para itens visíveis `PENDING` sem capa.
 
 ---
@@ -50,10 +51,10 @@
 ## 5. Funcionalidades Implementadas
 - **Biblioteca:** Busca instantânea FTS4, alternância entre Grade 3x / Grade 2x / Lista, filtros por categoria, gênero normalizado, formato, status, avaliação mínima e ordenação, além de viewport prefetching.
 - **Pastas do Drive & Séries Agrupadas:** Navegador hierárquico completo 100% local via Room (`WITH RECURSIVE`) exibindo pastas raiz e subpastas com contagem recursiva total de itens e miniatura de capa representativa, breadcrumbs clicáveis (`Início > ...`), busca rápida na pasta atual, alternância Grade/Lista para os arquivos diretos (com capa, título limpo e selo offline) e navegação de volta nível a nível via `BackHandler`, mantendo alternância com "Séries Agrupadas".
-- **Detalhes do Item:** Capa em alta resolução (`ARGB_8888`), sinopse em PT-BR, metadados completos, busca/edição manual, retry para `NOT_FOUND`, download offline e abertura em leitores externos.
-- **Downloads (SAF):** Download via WorkManager com barra de progresso, escolha de pasta via Storage Access Framework (espelhando subpastas ou pasta única) e política Somente Wi-Fi configurável.
-- **Configurações:** Login Google Drive, seleção de pastas raiz (Meu Drive / Compartilhados comigo), chaves de API, rate-limit, card **Enriquecimento Automático em Lote** (switch diário, livros agora, séries de HQs, progresso ao vivo, pausar/cancelar), **Exportar/Compartilhar/Importar `driveshelf_metadata.json.gz`**, backup SQLite `.zip`, limpeza de cache e auto-update.
-- **Auto-Update GitHub:** Detecção silenciosa a cada 6h, modal de pré-atualização com changelog, download via `FileProvider` e diálogo "O que mudou" na primeira abertura pós-update.
+- **Detalhes do Item:** Capa em alta resolução (`ARGB_8888`), contagem de páginas (`"X páginas"` ou `"Páginas não informadas"`, com fallback local para PDF/CBZ baixados), avaliação com estrelas + nota PT-BR + número de avaliadores (e explicação explícita quando sem avaliações), sinopse em PT-BR, metadados completos, busca/edição manual (incluindo páginas), retry para `NOT_FOUND`, download offline e abertura em leitores externos.
+- **Downloads (SAF):** Download via WorkManager com barra de progresso, escolha de pasta via Storage Access Framework (espelhando subpastas ou pasta única), extração local de capa e contagem de páginas (PDF/CBZ) e política Somente Wi-Fi configurável.
+- **Configurações:** Login Google Drive, seleção de pastas raiz (Meu Drive / Compartilhados comigo), chaves de API, rate-limit, card **Enriquecimento Automático em Lote** (switch diário, livros agora, séries de HQs, progresso ao vivo, pausar/cancelar), **Exportar/Compartilhar/Importar `driveshelf_metadata.json.gz`** (incluindo `pageCount`), backup SQLite `.zip`, limpeza de cache e auto-update.
+- **Auto-Update GitHub (100% PT-BR):** Detecção silenciosa a cada 6h, modal "Atualização disponível" ("O que vai mudar"), download via `FileProvider` e diálogo "Novidades desta versão" ("O que mudou") gerados a partir do `CHANGELOG_PT.md`.
 
 ---
 
@@ -62,18 +63,19 @@
 - `app/src/main/java/com/example/data/sync/DriveSyncEngine.kt` — Varredura em lote (15 pais/req), Delta Sync, `_DriveShelf_Capas`, pastas ignoradas e classificação de revistas.
 - `app/src/main/java/com/example/workers/DriveSyncWorker.kt` — Worker foreground de sincronização com notificações de progresso.
 - `app/src/main/java/com/example/data/metadata/MetadataEnricher.kt` — Motor Google Books/Open Library/Comic Vine, fusão Top 3, cache de série e detecção de HTTP 429.
-- `app/src/main/java/com/example/workers/BookBatchEnrichmentWorker.kt` — Lote diário de livros (1,2s, 800/dia, Wi-Fi, reagendamento em HTTP 429/403).
+- `app/src/main/java/com/example/workers/BookBatchEnrichmentWorker.kt` — Lote diário de livros em 2 fases (Fase 1 `PENDING` + Fase 2 backfill de `pageCount` com `pageCountChecked`, 1,2s, 800/dia, Wi-Fi, reagendamento em HTTP 429/403).
 - `app/src/main/java/com/example/workers/ComicSeriesBatchEnrichmentWorker.kt` — Lote por série única de HQs (1,5s, 180/hora, propagação em bloco, reagendamento em HTTP 420/429).
 - `app/src/main/java/com/example/workers/MetadataBatchWorker.kt` — Worker de lote por pasta/série sob demanda com pausa/retomada e cancelamento.
 - `app/src/main/java/com/example/data/storage/MetadataCatalogManager.kt` — Exportação/importação em streaming zero-OOM de `driveshelf_metadata.json.gz` (SAF, Share Sheet e Drive Sync).
 - `app/src/main/java/com/example/domain/util/CoverUrlOptimizer.kt` — Upgrade de URLs de capa para alta resolução (Drive, Google Books, Comic Vine).
 - `app/src/main/java/com/example/domain/util/FilenameParser.kt` — Parser de título/autor/edição/ano, subpastas genéricas e sanitização de query FTS4.
-- `app/src/main/java/com/example/data/local/DriveShelfDatabase.kt` & `dao/DriveShelfDaos.kt` — Schema Room v3, FTS4, migrações e queries paginadas/agrupadas.
+- `app/src/main/java/com/example/data/local/DriveShelfDatabase.kt` & `dao/DriveShelfDaos.kt` — Schema Room v5 (`pageCount`, `pageCountChecked`), FTS4, migrações (`1->2->3->4->5`) e queries paginadas/recursivas.
 - `app/src/main/java/com/example/data/local/SettingsRepository.kt` — Preferências DataStore (tema, SAF, chaves, rate-limit, cota diária 800/dia, auto-sync catálogo, token de sync).
 - `app/src/main/java/com/example/ui/components/DriveFolderPickerDialog.kt` — Seletor interativo de pastas raiz do Drive com abas Meu Drive / Compartilhados comigo.
 - `app/src/main/java/com/example/ui/components/FolderComponents.kt` — Breadcrumbs clicáveis, barra de busca rápida + alternador Grade/Lista e cards de pasta com capa representativa e contagem recursiva.
 - `app/src/main/java/com/example/ui/screens/{Library,Folders,Details,Downloads,Settings}Screen.kt` — Telas Compose Material 3 da aplicação.
-- `.github/workflows/build.yml` — Pipeline CI de build, geração de `version.json`/`whats_new.json`/`PROJECT_SNAPSHOT.txt` e publicação no GitHub Releases.
+- `CHANGELOG_PT.md` — Registro oficial em Português (PT-BR) das novidades para o usuário final (lido automaticamente no CI).
+- `.github/workflows/build.yml` — Pipeline CI de build, geração de `version.json`/`whats_new.json` (via `CHANGELOG_PT.md` + fallback PT-BR)/`PROJECT_SNAPSHOT.txt` e publicação no GitHub Releases.
 
 ---
 
@@ -83,10 +85,13 @@
 - **NUNCA commitar chaves de API reais** no repositório público; manter sentinela `UNSET` em `.env.example` e injeção via GitHub Secrets.
 - **NÃO introduzir Hilt/Dagger**; manter `AppContainer` e manter `WorkManagerInitializer` desabilitado no `AndroidManifest.xml`.
 - **Manter `minSdk = 26`** e usar migrações não destrutivas no Room ao evoluir o schema.
+- **Manter `CHANGELOG_PT.md` sempre em Português (PT-BR):** Toda nova alteração deve atualizar o topo do `CHANGELOG_PT.md` com itens claros em português para o usuário final (sem jargões técnicos em inglês).
 
 ---
 
 ## 8. Últimas Alterações
+- **Cancelamento Real de Filas Agendadas & Fase 2 Automática de Páginas (`pageCountChecked`):** Room v5 (`MIGRATION_4_5` não destrutiva) adicionando `pageCountChecked`; `BookBatchEnrichmentWorker` atualizado para 2 fases (Fase 1 `PENDING` prioritária + Fase 2 automática completando `pageCount` e campos vazios em livros `FOUND` sem sobrescrever sinopse/capa e sem repetir consultas); `SettingsViewModel`/`SettingsScreen` agora observam `RUNNING`, `ENQUEUED` e `BLOCKED` de livros e HQs, exibindo status claro (`"Em andamento"` / `"Agendado (aguardando cota)"` / `"Completando páginas: X / Y livros"`) e mantendo o botão **"Cancelar / Pausar"** sempre habilitado com cancelamento imediato via `cancelUniqueWork` + `cancelAllWorkByTag`.
+- **Contagem de Páginas (`pageCount`), Avaliações Detalhadas & Changelog 100% PT-BR:** Room v4 (`MIGRATION_3_4` não destrutiva) + `pageCount` na Google Books API (fusão Top 3), no catálogo `.json.gz` e com fallback local via `PdfRenderer`/`.cbz`; tela de Detalhes com páginas, estrelas + avaliadores em PT-BR e motivo claro quando ausente; criação do `CHANGELOG_PT.md` integrado ao `.github/workflows/build.yml` (com fallback traduzido em PT-BR) e revisão 100% PT-BR dos diálogos de atualização.
 - **Navegador Hierárquico Real na Aba Pastas (100% Local via Room):** Aprimorada a aba Pastas com seletor **Pastas do Drive** / **Séries Agrupadas**, queries Room `WITH RECURSIVE` (`FolderSummary`) com contagem recursiva total e capa representativa para pastas raiz e subpastas, barra de breadcrumbs clicável (`Início > ...`), busca rápida dentro da pasta atual, alternador Grade/Lista reutilizando os cards da Biblioteca e retorno nível a nível no `BackHandler`.
 - **Lote Livros + Séries de HQs & Catálogo Compartilhado `.json.gz`:** Criados `BookBatchEnrichmentWorker` (1,2s, 800/dia, `PeriodicWorkRequest`, reagendamento em 429/403), `ComicSeriesBatchEnrichmentWorker` (1x/série, 1,5s, 180/h, reagendamento em 420/429), `MetadataCatalogManager` (`driveshelf_metadata.json.gz` via SAF/Share Sheet e auto-merge no `DriveSyncEngine` a partir de `_DriveShelf_Capas`) e card **Enriquecimento Automático em Lote** com progresso ao vivo.
 - **Pastas Compartilhadas & Capas para Contas Convidadas:** Adicionado filtro **Compartilhados comigo** (`sharedWithMe = true`) no seletor de pastas do Drive e busca global de `_DriveShelf_Capas` sem `'root' in parents` + `supportsAllDrives=true`.
