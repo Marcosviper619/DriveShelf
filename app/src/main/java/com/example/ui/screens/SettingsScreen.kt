@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.NewReleases
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.SystemUpdate
@@ -163,6 +164,12 @@ fun SettingsScreen(
         viewModel.importMetadataCatalogFromUri(uri)
     }
 
+    val importOfflineTestJsonLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        viewModel.importOfflineTestJson(uri)
+    }
+
     LaunchedEffect(pendingConsent) {
         pendingConsent?.let { sender ->
             viewModel.consumeConsentIntentSender()
@@ -226,6 +233,60 @@ fun SettingsScreen(
                     text = "Configurações",
                     style = MaterialTheme.typography.headlineSmall
                 )
+
+                // Prominent Test Mode Active Banner with Safe Exit & Wipe
+                if (settings.isTestMode) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = cs.tertiaryContainer,
+                        border = BorderStroke(1.dp, cs.tertiary),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_test_mode_active_banner")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Science,
+                                    contentDescription = null,
+                                    tint = cs.onTertiaryContainer,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Text(
+                                    text = "MODO TESTE ATIVO",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = cs.onTertiaryContainer
+                                )
+                            }
+                            Text(
+                                text = "A estante está carregada com dados locais de demonstração para validar pastas, franquias, coleções e revistas sem login no Google Drive.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onTertiaryContainer
+                            )
+                            Button(
+                                onClick = viewModel::exitOfflineTestMode,
+                                enabled = !isBusy,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings_exit_test_mode_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.DeleteOutline,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Sair do Modo Teste e limpar dados fictícios")
+                            }
+                        }
+                    }
+                }
 
                 // 1. Google Account & Simplified OAuth (AuthorizationClient only)
                 SettingsSectionCard(title = "Conta Google Drive (OAuth 2.0)") {
@@ -291,6 +352,52 @@ fun SettingsScreen(
                         Icon(Icons.Filled.Info, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Guia de configuração OAuth (Google Cloud + SHA-1)")
+                    }
+                }
+
+                // 1B. Offline Test Mode (Emulator & Real Folder Structure Validation)
+                SettingsSectionCard(title = "Modo Teste (Offline)") {
+                    Text(
+                        text = "Teste a estrutura real de pastas, franquias, coleções e revistas no emulador sem precisar de login no Google Drive.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        FilledTonalButton(
+                            onClick = viewModel::enterOfflineTestModeBundled,
+                            enabled = !isBusy,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("settings_load_test_mode_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Science,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (settings.isTestMode) "Recarregar amostra" else "Modo Teste (Offline)")
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            importOfflineTestJsonLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                        },
+                        enabled = !isBusy,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_import_test_json_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.FolderOpen,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Importar amostra_teste.json")
                     }
                 }
 

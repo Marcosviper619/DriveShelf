@@ -18,6 +18,7 @@ class DriveShelfViewModelFactory(
                 repository = container.libraryRepository,
                 settingsRepository = container.settingsRepository,
                 viewportPrefetchManager = container.viewportPrefetchManager,
+                offlineTestModeManager = container.offlineTestModeManager,
                 databaseGeneration = container.databaseGeneration
             ) as T
 
@@ -56,6 +57,7 @@ class DriveShelfViewModelFactory(
                 safStorageManager = container.safStorageManager,
                 backupManager = container.sqliteBackupManager,
                 metadataCatalogManager = container.metadataCatalogManager,
+                offlineTestModeManager = container.offlineTestModeManager,
                 imageLoader = container.imageLoader,
                 databaseGeneration = container.databaseGeneration
             ) as T

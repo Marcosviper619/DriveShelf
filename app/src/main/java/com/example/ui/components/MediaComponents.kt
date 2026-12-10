@@ -40,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -51,12 +52,14 @@ import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
 import coil.size.Scale
 import coil.size.Size
+import com.example.data.local.dao.LibraryCollectionSummary
 import com.example.data.local.entity.MediaItemEntity
 import com.example.data.media.DriveThumbnailRefreshInterceptor
 import com.example.domain.model.MediaCategory
 import com.example.domain.util.CoverUrlOptimizer
 import com.example.domain.util.FilenameParser
 import java.util.Locale
+import kotlin.math.abs
 
 /**
  * Memory-safe cover loader with category-specific display priority:
@@ -135,24 +138,31 @@ fun MediaCoverImage(
     )
 }
 
+private val EDITORIAL_COVER_PALETTES: List<Pair<Color, Color>> = listOf(
+    Color(0xFF1F2B4D) to Color(0xFF39508A), // Deep Indigo Cobalt
+    Color(0xFF3F1D2B) to Color(0xFF7D2E46), // Editorial Crimson Burgundy
+    Color(0xFF18362D) to Color(0xFF2D6A56), // Forest Pine Emerald
+    Color(0xFF422A1A) to Color(0xFF8C5327), // Warm Ochre Sienna
+    Color(0xFF2E1E44) to Color(0xFF60408C), // Royal Ink Plum
+    Color(0xFF183542) to Color(0xFF2D687E), // Slate Ocean Teal
+    Color(0xFF3C2D18) to Color(0xFF7B602B), // Antique Bronze Gold
+    Color(0xFF2B2A38) to Color(0xFF53516E), // Charcoal Graphite
+    Color(0xFF3F1E22) to Color(0xFF8B3A3A), // Comic Brick Red
+    Color(0xFF1B3338) to Color(0xFF3A7274)  // Deep Petrol
+)
+
 @Composable
 fun EditorialCoverFallback(
     item: MediaItemEntity,
     modifier: Modifier = Modifier
 ) {
-    val cs = MaterialTheme.colorScheme
-    val accentBrush = remember(item.category, cs) {
-        when (item.category) {
-            MediaCategory.LIVROS -> Brush.linearGradient(
-                listOf(cs.surfaceContainerHigh, cs.primaryContainer.copy(alpha = 0.55f))
-            )
-            MediaCategory.QUADRINHOS -> Brush.linearGradient(
-                listOf(cs.surfaceContainerHigh, cs.secondaryContainer.copy(alpha = 0.65f))
-            )
-            MediaCategory.REVISTAS -> Brush.linearGradient(
-                listOf(cs.surfaceContainerHigh, cs.tertiaryContainer.copy(alpha = 0.55f))
-            )
-        }
+    val paletteKey = item.seriesGroupName.ifBlank { item.displayTitle }
+    val palette = remember(paletteKey, item.category) {
+        val hash = abs(paletteKey.lowercase(Locale.ROOT).hashCode())
+        EDITORIAL_COVER_PALETTES[hash % EDITORIAL_COVER_PALETTES.size]
+    }
+    val accentBrush = remember(palette) {
+        Brush.linearGradient(listOf(palette.first, palette.second))
     }
 
     val categoryIcon = when (item.category) {
@@ -161,39 +171,382 @@ fun EditorialCoverFallback(
         MediaCategory.REVISTAS -> Icons.Outlined.Newspaper
     }
 
-    Box(
-        modifier = modifier
-            .background(accentBrush)
-            .padding(10.dp)
-    ) {
+    Box(modifier = modifier.background(accentBrush)) {
+        // Subtle editorial book/comic spine edge highlight
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .width(5.dp)
+                .fillMaxSize()
+                .background(Color.White.copy(alpha = 0.14f))
+        )
+
+        // Subtle dark readability scrim at bottom
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0.0f to Color.Transparent,
+                        0.45f to Color.Black.copy(alpha = 0.10f),
+                        1.0f to Color.Black.copy(alpha = 0.56f)
+                    )
+                )
+        )
+
         Icon(
             imageVector = categoryIcon,
             contentDescription = null,
-            tint = cs.primary.copy(alpha = 0.22f),
+            tint = Color.White.copy(alpha = 0.16f),
             modifier = Modifier
-                .size(44.dp)
+                .size(40.dp)
                 .align(Alignment.Center)
         )
+
         Column(
-            modifier = Modifier.align(Alignment.BottomStart),
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(start = 10.dp, end = 8.dp, bottom = 9.dp, top = 8.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(
                 text = item.displayTitle,
-                style = MaterialTheme.typography.titleSmall,
-                color = cs.onSurface.copy(alpha = 0.9f),
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontWeight = FontWeight.Bold,
+                    lineHeight = 14.sp
+                ),
+                color = Color.White.copy(alpha = 0.95f),
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis
             )
-            if (item.authors.isNotBlank()) {
+            val secondary = item.seriesGroupName
+                .takeIf { it.isNotBlank() && !it.equals(item.displayTitle, ignoreCase = true) }
+                ?: item.authors.takeIf { it.isNotBlank() }
+            if (!secondary.isNullOrBlank()) {
                 Text(
-                    text = item.authors,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = cs.onSurfaceVariant,
+                    text = secondary,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.74f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
+        }
+    }
+}
+
+fun LibraryCollectionSummary.toSampleMediaItemEntity(): MediaItemEntity = MediaItemEntity(
+    driveFileId = sampleDriveFileId.ifBlank { singleDriveFileId },
+    fileName = sampleDisplayTitle,
+    displayTitle = if (itemCount > 1 && seriesGroupName.isNotBlank()) seriesGroupName else sampleDisplayTitle,
+    authors = sampleAuthors,
+    issueNumber = sampleIssueNumber,
+    category = category,
+    rootFolderId = "",
+    parentFolderId = "",
+    seriesGroupName = seriesGroupName,
+    franchiseName = franchiseName,
+    drivePath = sampleDrivePath,
+    mimeType = "",
+    extension = sampleExtension,
+    fileSizeBytes = sampleFileSizeBytes,
+    localCoverPath = sampleLocalCoverPath,
+    remoteCoverUrl = sampleRemoteCoverUrl,
+    thumbnailLink = sampleThumbnailLink,
+    averageRating = averageRating,
+    isFavorite = hasFavorite,
+    isDownloaded = hasDownloaded
+)
+
+@Composable
+fun CollectionAlbumCard(
+    summary: LibraryCollectionSummary,
+    columns: Int = 3,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val cs = MaterialTheme.colorScheme
+    val isUltraDense = columns >= 7
+    val isDense = columns >= 5
+    val isCompact = columns >= 3
+
+    val cornerRadius = if (isDense) 10.dp else 12.dp
+    val badgeInset = if (isDense) 4.dp else 6.dp
+    val badgeFontSize = when {
+        isUltraDense -> 8.5.sp
+        isDense -> 9.5.sp
+        else -> 10.5.sp
+    }
+    val titleStyle = when {
+        isUltraDense -> MaterialTheme.typography.labelSmall.copy(
+            fontSize = 10.5.sp,
+            lineHeight = 13.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        isDense -> MaterialTheme.typography.labelSmall.copy(
+            fontSize = 11.sp,
+            lineHeight = 14.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        isCompact -> MaterialTheme.typography.bodySmall.copy(
+            fontWeight = FontWeight.SemiBold
+        )
+        else -> MaterialTheme.typography.titleSmall
+    }
+    val subtitleStyle = when {
+        isUltraDense -> MaterialTheme.typography.labelSmall.copy(
+            fontSize = 9.5.sp,
+            lineHeight = 11.5.sp,
+            fontWeight = FontWeight.Normal
+        )
+        isDense -> MaterialTheme.typography.labelSmall.copy(
+            fontSize = 10.sp,
+            lineHeight = 12.sp,
+            fontWeight = FontWeight.Normal
+        )
+        else -> MaterialTheme.typography.bodySmall
+    }
+
+    val sampleItem = remember(summary) { summary.toSampleMediaItemEntity() }
+    val displayName = summary.seriesGroupName.ifBlank { summary.sampleDisplayTitle }
+    val countLabel = if (summary.itemCount == 1) "1 edição" else "${summary.itemCount} edições"
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("collection_album_card_${summary.collectionKey}")
+            .clickable(onClick = onClick)
+    ) {
+        // Subtle stacked-album top deck visual cue
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = if (isDense) 6.dp else 10.dp)
+                .height(if (isDense) 3.dp else 4.dp)
+                .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp))
+                .background(cs.primary.copy(alpha = 0.35f))
+        )
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(cornerRadius),
+            colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
+            border = BorderStroke(0.8.dp, cs.primary.copy(alpha = 0.28f))
+        ) {
+            Column {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(2f / 3f)
+                        .clip(RoundedCornerShape(topStart = cornerRadius, topEnd = cornerRadius))
+                ) {
+                    MediaCoverImage(
+                        item = sampleItem,
+                        highResolution = false,
+                        modifier = Modifier.fillMaxSize()
+                    )
+
+                    // Top-left collection badge with edition count
+                    Surface(
+                        color = cs.primaryContainer.copy(alpha = 0.94f),
+                        shape = RoundedCornerShape(if (isDense) 5.dp else 7.dp),
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(badgeInset)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            modifier = Modifier.padding(
+                                horizontal = if (isDense) 4.dp else 6.dp,
+                                vertical = if (isDense) 1.5.dp else 2.5.dp
+                            )
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.CollectionsBookmark,
+                                contentDescription = "Coleção",
+                                tint = cs.onPrimaryContainer,
+                                modifier = Modifier.size(if (isDense) 9.dp else 11.dp)
+                            )
+                            Text(
+                                text = countLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = badgeFontSize,
+                                    lineHeight = badgeFontSize,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = cs.onPrimaryContainer,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    if (summary.hasFavorite || summary.hasDownloaded) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(badgeInset)
+                        ) {
+                            if (summary.hasFavorite) {
+                                Surface(
+                                    color = cs.background.copy(alpha = 0.88f),
+                                    shape = CircleShape,
+                                    modifier = Modifier.size(if (isDense) 17.dp else 21.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Star,
+                                            contentDescription = "Contém favoritos",
+                                            tint = cs.primary,
+                                            modifier = Modifier.size(if (isDense) 10.dp else 12.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            if (summary.hasDownloaded) {
+                                Surface(
+                                    color = cs.tertiaryContainer.copy(alpha = 0.94f),
+                                    shape = CircleShape,
+                                    modifier = Modifier.size(if (isDense) 17.dp else 21.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Filled.CloudDone,
+                                            contentDescription = "Contém itens offline",
+                                            tint = cs.tertiary,
+                                            modifier = Modifier.size(if (isDense) 10.dp else 12.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Column(
+                    modifier = Modifier.padding(
+                        horizontal = when {
+                            isUltraDense -> 5.dp
+                            isDense -> 6.dp
+                            isCompact -> 8.dp
+                            else -> 10.dp
+                        },
+                        vertical = when {
+                            isUltraDense -> 4.dp
+                            isDense -> 5.dp
+                            isCompact -> 7.dp
+                            else -> 9.dp
+                        }
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(if (isDense) 1.5.dp else 2.dp)
+                ) {
+                    Text(
+                        text = displayName,
+                        style = titleStyle,
+                        color = cs.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = summary.franchiseName?.takeIf {
+                            it.isNotBlank() && !it.equals(displayName, ignoreCase = true)
+                        } ?: countLabel,
+                        style = subtitleStyle,
+                        color = cs.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun CollectionAlbumListRow(
+    summary: LibraryCollectionSummary,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val cs = MaterialTheme.colorScheme
+    val sampleItem = remember(summary) { summary.toSampleMediaItemEntity() }
+    val displayName = summary.seriesGroupName.ifBlank { summary.sampleDisplayTitle }
+    val countLabel = if (summary.itemCount == 1) "1 edição" else "${summary.itemCount} edições"
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("collection_album_row_${summary.collectionKey}")
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(12.dp),
+        color = cs.surfaceContainer,
+        border = BorderStroke(0.8.dp, cs.primary.copy(alpha = 0.26f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            MediaCoverImage(
+                item = sampleItem,
+                highResolution = false,
+                modifier = Modifier
+                    .width(48.dp)
+                    .height(70.dp)
+                    .clip(RoundedCornerShape(8.dp))
+            )
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = displayName,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = cs.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        color = cs.primaryContainer,
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Text(
+                            text = countLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                    summary.franchiseName?.takeIf {
+                        it.isNotBlank() && !it.equals(displayName, ignoreCase = true)
+                    }?.let { franchise ->
+                        Text(
+                            text = franchise,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            Icon(
+                imageVector = Icons.Outlined.CollectionsBookmark,
+                contentDescription = "Abrir coleção",
+                tint = cs.primary,
+                modifier = Modifier.size(20.dp)
+            )
         }
     }
 }

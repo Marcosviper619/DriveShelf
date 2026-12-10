@@ -18,6 +18,7 @@ import com.example.data.remote.metadata.OpenLibraryApiService
 import com.example.data.repository.LibraryRepository
 import com.example.data.storage.CatalogReclassificationService
 import com.example.data.storage.MetadataCatalogManager
+import com.example.data.storage.OfflineTestModeManager
 import com.example.data.storage.SafStorageManager
 import com.example.data.storage.SqliteBackupManager
 import com.example.data.sync.DriveSyncEngine
@@ -138,6 +139,13 @@ class AppContainer(private val appContext: Context) {
     val catalogReclassificationService: CatalogReclassificationService = CatalogReclassificationService(
         databaseProvider = { database },
         settingsRepository = settingsRepository
+    )
+
+    val offlineTestModeManager: OfflineTestModeManager = OfflineTestModeManager(
+        context = appContext,
+        databaseProvider = { database },
+        settingsRepository = settingsRepository,
+        catalogReclassificationService = catalogReclassificationService
     )
 
     fun createMetadataEnricher(): MetadataEnricher = sharedMetadataEnricher

@@ -20,6 +20,7 @@ import com.example.data.local.dao.FolderSummary
 import com.example.data.local.dao.FranchiseCount
 import com.example.data.local.dao.GenreCount
 import com.example.data.local.dao.GroupedSeriesSummary
+import com.example.data.local.dao.LibraryCollectionSummary
 import com.example.data.local.dao.MediaItemDao
 import com.example.data.local.dao.PublisherCount
 import com.example.data.local.entity.FolderEntity
@@ -36,6 +37,7 @@ import com.example.domain.model.LibraryFilterState
 import com.example.domain.model.LibraryStats
 import com.example.domain.model.MediaCategory
 import com.example.domain.model.MetadataCandidate
+import com.example.domain.util.DriveHierarchyParser
 import com.example.workers.BookBatchEnrichmentWorker
 import com.example.workers.ComicSeriesBatchEnrichmentWorker
 import com.example.workers.DownloadWorker
@@ -43,6 +45,7 @@ import com.example.workers.DriveSyncWorker
 import com.example.workers.MetadataBatchWorker
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import java.util.concurrent.TimeUnit
 
 class LibraryRepository(
@@ -71,6 +74,21 @@ class LibraryRepository(
             config = MANDATORY_PAGING_CONFIG,
             pagingSourceFactory = { db.mediaItemDao().getPagedItemsRaw(query) }
         ).flow
+    }
+
+    fun observeFilteredCollections(filter: LibraryFilterState): Flow<List<LibraryCollectionSummary>> {
+        val query = MediaItemDao.buildFilteredCollectionsQuery(filter)
+        return db.mediaItemDao().observeFilteredCollectionsRaw(query)
+    }
+
+    fun observeCollectionItemsSorted(
+        seriesGroupName: String,
+        filter: LibraryFilterState
+    ): Flow<List<MediaItemEntity>> {
+        val query = MediaItemDao.buildCollectionItemsQuery(seriesGroupName, filter)
+        return db.mediaItemDao().observeCollectionItemsRaw(query).map { items ->
+            DriveHierarchyParser.sortEditionsNaturally(items)
+        }
     }
 
     fun observeDownloadedPaged(): Flow<PagingData<MediaItemEntity>> {

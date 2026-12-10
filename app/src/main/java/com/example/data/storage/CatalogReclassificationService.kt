@@ -32,7 +32,7 @@ class CatalogReclassificationService(
     private val settingsRepository: SettingsRepository
 ) {
     companion object {
-        const val CURRENT_RULES_VERSION = 1
+        const val CURRENT_RULES_VERSION = 2
         private const val PAGE_SIZE = 500
     }
 
@@ -56,11 +56,6 @@ class CatalogReclassificationService(
                 val folderDao = db.folderDao()
                 val seriesDao = db.seriesDao()
                 val mediaItemDao = db.mediaItemDao()
-
-                // 0. Ensure root category alignment for comics first
-                folderDao.reconcileMisclassifiedComicFoldersUnderComicRoots()
-                seriesDao.reconcileMisclassifiedComicSeriesUnderComicRoots()
-                mediaItemDao.reconcileMisclassifiedComicsUnderComicRoots()
 
                 val rootsById = rootFolderDao.getAll().associateBy { it.driveFolderId }
                 val existingFoldersById = folderDao.getAllFolders().associateBy { it.folderId }.toMutableMap()
@@ -88,14 +83,28 @@ class CatalogReclassificationService(
                     }
                 }
 
+                // Reconcile FolderEntity categories using exact DriveHierarchyParser rules
+                existingFoldersById.values.toList().forEach { folder ->
+                    val root = rootsById[folder.rootFolderId] ?: return@forEach
+                    val effectiveFolderCategory = com.example.domain.util.DriveHierarchyParser.resolveEffectiveCategory(
+                        rootCategory = root.category,
+                        folderPath = folder.fullPath
+                    )
+                    if (folder.category != effectiveFolderCategory) {
+                        val updatedFolder = folder.copy(category = effectiveFolderCategory)
+                        existingFoldersById[folder.folderId] = updatedFolder
+                        existingFoldersByPath[folderPathKey(folder.rootFolderId, folder.fullPath)] = updatedFolder
+                        foldersToUpsert[folder.folderId] = updatedFolder
+                    }
+                }
+
                 // 1. Pre-compute multi-series parent folder paths across the entire library
                 val rawPaths = mediaItemDao.getAllDistinctPaths()
                 val normalizedFolderPaths = rawPaths.mapNotNull { raw ->
                     val cleaned = if (raw.contains('.')) {
-                        // If raw came from drivePath (ends with filename.ext), strip filename
                         val lastSeg = raw.substringAfterLast('/')
                         if (lastSeg.contains('.') && lastSeg.substringAfterLast('.').length in 2..5) {
-                            SeriesFranchiseResolver.extractFolderPathFromDrivePath(raw)
+                            com.example.domain.util.DriveHierarchyParser.extractFolderPathFromDrivePath(raw)
                         } else {
                             raw.trim().trim('/')
                         }
@@ -104,7 +113,8 @@ class CatalogReclassificationService(
                     }
                     cleaned.takeIf { it.isNotBlank() }
                 }
-                val multiSeriesParentPaths = SeriesFranchiseResolver.computeMultiSeriesParentPaths(normalizedFolderPaths)
+                val multiSeriesParentPaths =
+                    com.example.domain.util.DriveHierarchyParser.computeMultiSeriesParentPaths(normalizedFolderPaths)
 
                 // 2. Load validated Comic Vine / Manual series titles
                 val enrichedSeries = seriesDao.getAllEnrichedSeries()
@@ -124,8 +134,14 @@ class CatalogReclassificationService(
                             ?.trim()
                             ?.trim('/')
                             ?.takeIf { it.isNotBlank() }
-                            ?: SeriesFranchiseResolver.extractFolderPathFromDrivePath(item.drivePath)
+                            ?: com.example.domain.util.DriveHierarchyParser.extractFolderPathFromDrivePath(item.drivePath)
                                 .ifBlank { root?.name.orEmpty() }
+
+                        val rootCategory = root?.category ?: item.category
+                        val effectiveCategory = com.example.domain.util.DriveHierarchyParser.resolveEffectiveCategory(
+                            rootCategory = rootCategory,
+                            folderPath = resolvedFolderPath
+                        )
 
                         // Repair missing intermediate FolderEntity rows so "Pastas do Drive" can always navigate
                         // through every depth level immediately, even before a full rescan runs.
@@ -133,7 +149,7 @@ class CatalogReclassificationService(
                             repairFolderChainForItem(
                                 rootId = root.driveFolderId,
                                 rootName = root.name,
-                                category = root.category,
+                                category = effectiveCategory,
                                 leafFolderId = item.parentFolderId,
                                 folderPath = resolvedFolderPath,
                                 foldersById = existingFoldersById,
@@ -151,34 +167,42 @@ class CatalogReclassificationService(
                             ?.title
                             ?.takeIf { it.isNotBlank() }
 
-                        val hierarchy = if (inIgnoredFolder) {
-                            com.example.domain.util.ResolvedHierarchy(
+                        val parsedHierarchy = if (inIgnoredFolder) {
+                            com.example.domain.util.ParsedHierarchy(
+                                effectiveCategory = effectiveCategory,
                                 folderPath = resolvedFolderPath,
                                 seriesName = "",
-                                franchiseName = null
+                                franchiseName = null,
+                                inferredPublisher = ""
                             )
                         } else {
-                            SeriesFranchiseResolver.resolve(
+                            com.example.domain.util.DriveHierarchyParser.resolve(
                                 folderPath = resolvedFolderPath,
                                 fileName = item.fileName,
-                                category = item.category,
+                                rootCategory = rootCategory,
                                 apiValidatedSeriesName = validatedApiSeries,
                                 multiSeriesParentPaths = multiSeriesParentPaths
                             )
                         }
 
-                        // Publisher normalization + full-folderPath offline fallback for comics
-                        val normalizedExistingPublisher = PublisherNormalizer.normalize(item.publisher)
-                        val resolvedPublisher = when {
-                            normalizedExistingPublisher.isNotBlank() -> normalizedExistingPublisher
-                            item.category == MediaCategory.QUADRINHOS -> {
-                                PublisherNormalizer.inferFromFolderPath(resolvedFolderPath)
+                        // Authoritative publisher resolution: explicit folder publisher beats wrong title/API guesses
+                        val resolvedPublisher = when (effectiveCategory) {
+                            MediaCategory.QUADRINHOS -> {
+                                PublisherNormalizer.resolveAuthoritativeComicPublisher(
+                                    existingPublisher = item.publisher,
+                                    ancestorFolderPath = resolvedFolderPath,
+                                    isManual = item.metadataStatus == MetadataStatus.MANUAL
+                                )
                             }
-                            else -> ""
+                            MediaCategory.LIVROS -> PublisherNormalizer.normalize(item.publisher)
+                            MediaCategory.REVISTAS -> {
+                                val normalized = PublisherNormalizer.normalize(item.publisher)
+                                if (normalized.equals("MAD", ignoreCase = true)) "MAD" else normalized
+                            }
                         }
 
                         // Closed-list Genre Normalization (never guesses genres for PENDING books)
-                        val resolvedGenre = when (item.category) {
+                        val resolvedGenre = when (effectiveCategory) {
                             MediaCategory.LIVROS -> {
                                 if (item.metadataStatus == MetadataStatus.PENDING) {
                                     ""
@@ -223,9 +247,10 @@ class CatalogReclassificationService(
                         }
 
                         val newFolderPath = resolvedFolderPath.takeIf { it.isNotBlank() }
-                        val changed = item.folderPath != newFolderPath ||
-                            item.seriesGroupName != hierarchy.seriesName ||
-                            item.franchiseName != hierarchy.franchiseName ||
+                        val changed = item.category != effectiveCategory ||
+                            item.folderPath != newFolderPath ||
+                            item.seriesGroupName != parsedHierarchy.seriesName ||
+                            item.franchiseName != parsedHierarchy.franchiseName ||
                             item.publisher != resolvedPublisher ||
                             item.normalizedGenre != resolvedGenre
 
@@ -233,9 +258,10 @@ class CatalogReclassificationService(
                             updates.add(
                                 ClassificationUpdateRow(
                                     driveFileId = item.driveFileId,
+                                    category = effectiveCategory,
                                     folderPath = newFolderPath,
-                                    seriesGroupName = hierarchy.seriesName,
-                                    franchiseName = hierarchy.franchiseName,
+                                    seriesGroupName = parsedHierarchy.seriesName,
+                                    franchiseName = parsedHierarchy.franchiseName,
                                     publisher = resolvedPublisher,
                                     normalizedGenre = resolvedGenre
                                 )

@@ -48,7 +48,8 @@ data class AppSettings(
     val lastUpdateCheckTimestamp: Long = 0L,
     val ignoredUpdateVersionCode: Int = 0,
     val lastSeenVersionCode: Int = 0,
-    val catalogRulesVersion: Int = 0
+    val catalogRulesVersion: Int = 0,
+    val isTestMode: Boolean = false
 ) {
     fun viewModeForOrientation(isLandscape: Boolean): LibraryViewMode =
         if (isLandscape) libraryViewModeLandscape else libraryViewModePortrait
@@ -87,6 +88,7 @@ class SettingsRepository(private val context: Context) {
         val IGNORED_UPDATE_VERSION_CODE = intPreferencesKey("ignored_update_version_code")
         val LAST_SEEN_VERSION_CODE = intPreferencesKey("last_seen_version_code")
         val CATALOG_RULES_VERSION = intPreferencesKey("catalog_rules_version")
+        val IS_TEST_MODE = booleanPreferencesKey("is_test_mode")
     }
 
     val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
@@ -139,7 +141,8 @@ class SettingsRepository(private val context: Context) {
             lastUpdateCheckTimestamp = prefs[Keys.LAST_UPDATE_CHECK_TS] ?: 0L,
             ignoredUpdateVersionCode = prefs[Keys.IGNORED_UPDATE_VERSION_CODE] ?: 0,
             lastSeenVersionCode = prefs[Keys.LAST_SEEN_VERSION_CODE] ?: 0,
-            catalogRulesVersion = prefs[Keys.CATALOG_RULES_VERSION] ?: 0
+            catalogRulesVersion = prefs[Keys.CATALOG_RULES_VERSION] ?: 0,
+            isTestMode = prefs[Keys.IS_TEST_MODE] ?: false
         )
     }
 
@@ -296,5 +299,9 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setCatalogRulesVersion(version: Int) {
         context.settingsDataStore.edit { it[Keys.CATALOG_RULES_VERSION] = version }
+    }
+
+    suspend fun setTestMode(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.IS_TEST_MODE] = enabled }
     }
 }

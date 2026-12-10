@@ -76,26 +76,38 @@ class FilenameParserTest {
     }
 
     @Test
-    fun classifiesNormalizedGenresFromApiPathAndTitle() {
+    fun classifiesNormalizedGenresFromApiPathAndFolder() {
         assertEquals(
             "Super-Heróis",
-            GenreClassifier.classify(drivePath = "Quadrinhos/Invencível/001.cbz", title = "Invencível #001", category = MediaCategory.QUADRINHOS)
+            GenreClassifier.classifyOfflineFromFolderPath(
+                ancestorFolderPath = "Quadrinhos/Invencível",
+                category = MediaCategory.QUADRINHOS
+            )
         )
         assertEquals(
             "Mangá",
-            GenreClassifier.classify(drivePath = "Quadrinhos/Berserk/001.cbz", title = "Berserk #001", category = MediaCategory.QUADRINHOS)
+            GenreClassifier.classifyOfflineFromFolderPath(
+                ancestorFolderPath = "Quadrinhos/Mangá/Berserk",
+                category = MediaCategory.QUADRINHOS
+            )
         )
         assertEquals(
             "Ficção Científica",
-            GenreClassifier.classify(apiGenres = "Science Fiction, Space Opera", title = "Duna", category = MediaCategory.LIVROS)
+            GenreClassifier.classifyBookFromApi(apiGenres = "Science Fiction, Space Opera")
         )
         assertEquals(
-            "Clássicos",
-            GenreClassifier.classify(title = "A Revolução dos Bichos", category = MediaCategory.LIVROS)
+            "",
+            GenreClassifier.classifyOfflineFromFolderPath(
+                ancestorFolderPath = "Todos Livros EPUB/A",
+                category = MediaCategory.LIVROS
+            )
         )
         assertEquals(
-            "Games",
-            GenreClassifier.classify(drivePath = "Revistas/Ação Games/1996.pdf", title = "Ação Games", category = MediaCategory.REVISTAS)
+            "Ciência e Tecnologia",
+            GenreClassifier.classifyOfflineFromFolderPath(
+                ancestorFolderPath = "Revistas e Quadrinhos/REVISTAS ANTIGAS/Revistas Ação Games",
+                category = MediaCategory.REVISTAS
+            )
         )
     }
 
@@ -224,19 +236,19 @@ class FilenameParserTest {
 
         assertEquals(
             MediaCategory.REVISTAS,
-            com.example.data.sync.DriveSyncEngine.resolveEffectiveCategory(MediaCategory.QUADRINHOS, "Quadrinhos/MAD/1995")
+            com.example.data.sync.DriveSyncEngine.resolveEffectiveCategory(MediaCategory.QUADRINHOS, "Revistas e Quadrinhos/MAD PDF (324)")
         )
         assertEquals(
             MediaCategory.REVISTAS,
-            com.example.data.sync.DriveSyncEngine.resolveEffectiveCategory(MediaCategory.QUADRINHOS, "Quadrinhos/Álbuns Especiais/Edição 01")
-        )
-        assertEquals(
-            MediaCategory.REVISTAS,
-            com.example.data.sync.DriveSyncEngine.resolveEffectiveCategory(MediaCategory.QUADRINHOS, "Quadrinhos/Almanaque Disney")
+            com.example.data.sync.DriveSyncEngine.resolveEffectiveCategory(MediaCategory.QUADRINHOS, "Revistas e Quadrinhos/ALBUNS DA COPA")
         )
         assertEquals(
             MediaCategory.QUADRINHOS,
-            com.example.data.sync.DriveSyncEngine.resolveEffectiveCategory(MediaCategory.QUADRINHOS, "Quadrinhos/Zagor/Vol 1")
+            com.example.data.sync.DriveSyncEngine.resolveEffectiveCategory(MediaCategory.QUADRINHOS, "Revistas e Quadrinhos/INFANTIL/Disney/Almanaque Disney")
+        )
+        assertEquals(
+            MediaCategory.QUADRINHOS,
+            com.example.data.sync.DriveSyncEngine.resolveEffectiveCategory(MediaCategory.QUADRINHOS, "Revistas e Quadrinhos/Zagor/Vol 1")
         )
     }
 }

@@ -18,6 +18,7 @@ import com.example.data.local.entity.RootFolderEntity
 import com.example.data.media.CoilImageLoaderFactory
 import com.example.data.repository.LibraryRepository
 import com.example.data.storage.MetadataCatalogManager
+import com.example.data.storage.OfflineTestModeManager
 import com.example.data.storage.SafStorageManager
 import com.example.data.storage.SqliteBackupManager
 import com.example.domain.model.AppThemeMode
@@ -79,6 +80,7 @@ class SettingsViewModel(
     private val safStorageManager: SafStorageManager,
     private val backupManager: SqliteBackupManager,
     private val metadataCatalogManager: MetadataCatalogManager,
+    private val offlineTestModeManager: OfflineTestModeManager,
     private val imageLoader: ImageLoader,
     databaseGeneration: StateFlow<Int>
 ) : ViewModel() {
@@ -271,6 +273,49 @@ class SettingsViewModel(
         viewModelScope.launch {
             authManager.disconnect()
             _statusMessage.value = "Conta Google desconectada."
+        }
+    }
+
+    fun enterOfflineTestModeBundled() {
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                val result = offlineTestModeManager.loadBundledOrFallbackSample()
+                _statusMessage.value = "Modo Teste ativo (${result.sourceLabel}): ${result.importedItems} itens em ${result.createdFolders} pastas."
+            } catch (e: Exception) {
+                _statusMessage.value = "Erro ao carregar Modo Teste: ${e.localizedMessage ?: "tente novamente"}"
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun importOfflineTestJson(uri: Uri?) {
+        if (uri == null) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                val result = offlineTestModeManager.importSampleFromJsonUri(uri)
+                _statusMessage.value = "Amostra JSON importada: ${result.importedItems} itens em ${result.createdFolders} pastas."
+            } catch (e: Exception) {
+                _statusMessage.value = "Erro ao importar JSON de teste: ${e.localizedMessage ?: "arquivo inválido"}"
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun exitOfflineTestMode() {
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                offlineTestModeManager.exitTestModeAndClear()
+                _statusMessage.value = "Modo Teste encerrado e dados fictícios removidos."
+            } catch (e: Exception) {
+                _statusMessage.value = "Erro ao sair do Modo Teste: ${e.localizedMessage ?: "tente novamente"}"
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 

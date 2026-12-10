@@ -18,6 +18,7 @@ import com.example.data.storage.MetadataCatalogManager
 import com.example.domain.model.MediaCategory
 import com.example.domain.model.MetadataStatus
 import com.example.domain.model.SupportedFormats
+import com.example.domain.util.DriveHierarchyParser
 import com.example.domain.util.FilenameParser
 import com.example.domain.util.GenreClassifier
 import com.example.domain.util.PublisherNormalizer
@@ -145,12 +146,11 @@ class DriveSyncEngine(
         }
 
         /**
-         * Root folder priority: every synced folder and file strictly inherits the category
-         * configured on its [RootFolderEntity], without being overridden by filename or subfolder
-         * heuristics.
+         * Delegates to [DriveHierarchyParser.resolveEffectiveCategory] for exact COMIC vs MAGAZINE vs BOOK
+         * separation while respecting the configured [RootFolderEntity] category.
          */
-        fun resolveEffectiveCategory(rootCategory: MediaCategory, @Suppress("UNUSED_PARAMETER") ancestorPath: String): MediaCategory {
-            return rootCategory
+        fun resolveEffectiveCategory(rootCategory: MediaCategory, ancestorPath: String): MediaCategory {
+            return DriveHierarchyParser.resolveEffectiveCategory(rootCategory, ancestorPath)
         }
     }
 
@@ -484,7 +484,10 @@ class DriveSyncEngine(
                             "${root.name}/${dto.name}"
                         }
 
-                        val effectiveCategory = root.category
+                        val effectiveCategory = com.example.domain.util.DriveHierarchyParser.resolveEffectiveCategory(
+                            rootCategory = root.category,
+                            folderPath = fullPath
+                        )
                         val seriesId = if (effectiveCategory == MediaCategory.QUADRINHOS || effectiveCategory == MediaCategory.REVISTAS) {
                             "series_${dto.id}"
                         } else {
@@ -656,11 +659,8 @@ class DriveSyncEngine(
         var foldersScanned = initialFoldersScanned
         var filesIndexed = initialFilesIndexed
 
-        // Retroactive category repair: align any items/folders/series under QUADRINHOS roots that were
-        // previously misclassified as REVISTAS, keeping all metadata, covers, and isFavorite intact.
-        folderDao.reconcileMisclassifiedComicFoldersUnderComicRoots()
-        seriesDao.reconcileMisclassifiedComicSeriesUnderComicRoots()
-        mediaItemDao.reconcileMisclassifiedComicsUnderComicRoots()
+        // Exact COMIC vs MAGAZINE vs BOOK reconciliation runs via CatalogReclassificationService
+        // at the end of sync, preserving metadata, covers, downloads, and local favorites.
 
         val folderMap = folderDao.getAllFolders().associateBy { it.folderId }.toMutableMap()
         val rootsById = rootFolderDao.getAll().associateBy { it.driveFolderId }
@@ -716,7 +716,10 @@ class DriveSyncEngine(
                         ?.let { folderMap[it] } ?: continue
                     val root = rootsById[matchedParent.rootFolderId] ?: continue
                     val fullPath = "${matchedParent.fullPath}/${file.name}"
-                    val effectiveCategory = root.category
+                    val effectiveCategory = com.example.domain.util.DriveHierarchyParser.resolveEffectiveCategory(
+                        rootCategory = root.category,
+                        folderPath = fullPath
+                    )
                     val seriesId = if (effectiveCategory == MediaCategory.QUADRINHOS || effectiveCategory == MediaCategory.REVISTAS) {
                         "series_${file.id}"
                     } else {
@@ -812,26 +815,22 @@ class DriveSyncEngine(
         val ancestorPath = parentFolder?.fullPath ?: fallbackRoot.name
         val drivePath = "$ancestorPath/${dto.name}"
 
-        val category = fallbackRoot.category
         val parsed = FilenameParser.parse(
             rawFileName = dto.name,
             parentFolderName = parentFolderName,
             grandParentFolderName = grandParentFolderName
         )
-        val hierarchy = SeriesFranchiseResolver.resolve(
+        val parsedHierarchy = com.example.domain.util.DriveHierarchyParser.resolve(
             folderPath = ancestorPath,
             fileName = dto.name,
-            category = category
+            rootCategory = fallbackRoot.category
         )
+        val effectiveCategory = parsedHierarchy.effectiveCategory
         val normalizedGenre = GenreClassifier.classifyOfflineFromFolderPath(
             ancestorFolderPath = ancestorPath,
-            category = category
+            category = effectiveCategory
         )
-        val offlinePublisher = if (category == MediaCategory.QUADRINHOS) {
-            PublisherNormalizer.inferFromFolderPath(ancestorPath)
-        } else {
-            ""
-        }
+        val offlinePublisher = parsedHierarchy.inferredPublisher
         val modifiedEpochMs = dto.modifiedTime?.let {
             runCatching { Instant.parse(it).toEpochMilli() }.getOrNull()
         } ?: 0L
@@ -843,15 +842,15 @@ class DriveSyncEngine(
             authors = parsed.author,
             issueNumber = parsed.issueNumber,
             publishedYear = parsed.year,
-            category = category,
+            category = effectiveCategory,
             rootFolderId = parentFolder?.rootFolderId ?: fallbackRoot.driveFolderId,
             parentFolderId = parentId,
             seriesId = parentFolder?.seriesId,
-            seriesGroupName = hierarchy.seriesName,
-            franchiseName = hierarchy.franchiseName,
+            seriesGroupName = parsedHierarchy.seriesName,
+            franchiseName = parsedHierarchy.franchiseName,
             normalizedGenre = normalizedGenre,
             publisher = offlinePublisher,
-            folderPath = hierarchy.folderPath.takeIf { it.isNotBlank() },
+            folderPath = parsedHierarchy.folderPath.takeIf { it.isNotBlank() },
             drivePath = drivePath,
             mimeType = dto.mimeType.ifBlank { SupportedFormats.mimeTypeForExtension(ext) },
             extension = ext,

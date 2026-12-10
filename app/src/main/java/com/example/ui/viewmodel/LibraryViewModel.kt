@@ -9,10 +9,12 @@ import com.example.data.local.AppSettings
 import com.example.data.local.SettingsRepository
 import com.example.data.local.dao.FranchiseCount
 import com.example.data.local.dao.GenreCount
+import com.example.data.local.dao.LibraryCollectionSummary
 import com.example.data.local.dao.PublisherCount
 import com.example.data.local.entity.MediaItemEntity
 import com.example.data.metadata.ViewportPrefetchManager
 import com.example.data.repository.LibraryRepository
+import com.example.data.storage.OfflineTestModeManager
 import com.example.domain.model.LibraryFilterState
 import com.example.domain.model.LibraryStats
 import com.example.domain.model.LibraryViewMode
@@ -32,10 +34,16 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+
+enum class LibraryBrowseMode {
+    COLLECTIONS,
+    EDITIONS
+}
 
 data class SyncBannerState(
     val isRunning: Boolean = false,
@@ -59,11 +67,23 @@ class LibraryViewModel(
     private val repository: LibraryRepository,
     private val settingsRepository: SettingsRepository,
     private val viewportPrefetchManager: ViewportPrefetchManager,
+    private val offlineTestModeManager: OfflineTestModeManager,
     databaseGeneration: StateFlow<Int>
 ) : ViewModel() {
 
     private val _filterState = MutableStateFlow(LibraryFilterState())
     val filterState: StateFlow<LibraryFilterState> = _filterState.asStateFlow()
+
+    private val _userBrowseModeOverride = MutableStateFlow<LibraryBrowseMode?>(null)
+
+    private val _selectedCollectionName = MutableStateFlow<String?>(null)
+    val selectedCollectionName: StateFlow<String?> = _selectedCollectionName.asStateFlow()
+
+    private val _isLoadingTestMode = MutableStateFlow(false)
+    val isLoadingTestMode: StateFlow<Boolean> = _isLoadingTestMode.asStateFlow()
+
+    private val _testModeMessage = MutableStateFlow<String?>(null)
+    val testModeMessage: StateFlow<String?> = _testModeMessage.asStateFlow()
 
     val settings: StateFlow<AppSettings> = settingsRepository.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettings())
@@ -108,21 +128,79 @@ class LibraryViewModel(
         .flatMapLatest { repository.observeAvailableComicPublishers() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    /**
+     * Defaults to COLLECTIONS whenever browsing a Franchise, a Publisher, or the Magazines tab.
+     * User can toggle freely between Collections and loose Editions at any time.
+     */
+    val effectiveBrowseMode: StateFlow<LibraryBrowseMode> = combine(
+        _filterState,
+        _userBrowseModeOverride
+    ) { filter, override ->
+        val defaultCollections = shouldDefaultToCollections(filter)
+        val allowCollections = canShowCollectionToggle(filter)
+        when {
+            !allowCollections -> LibraryBrowseMode.EDITIONS
+            override != null -> override
+            defaultCollections -> LibraryBrowseMode.COLLECTIONS
+            else -> LibraryBrowseMode.EDITIONS
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), LibraryBrowseMode.EDITIONS)
+
+    val showCollectionToggle: StateFlow<Boolean> = _filterState
+        .map { canShowCollectionToggle(it) }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
     // 300ms debounced FTS4 search combined with immediate filter & sort changes
     private val debouncedQueryFlow: Flow<String> = _filterState
         .map { it.searchQuery }
         .distinctUntilChanged()
         .debounce(300L)
 
-    val pagedItems: Flow<PagingData<MediaItemEntity>> = combine(
+    private val effectiveFilterFlow: Flow<LibraryFilterState> = combine(
         debouncedQueryFlow,
-        _filterState.map { it.copy(searchQuery = "") }.distinctUntilChanged(),
-        databaseGeneration
-    ) { debouncedQuery, nonSearchFilter, _ ->
+        _filterState.map { it.copy(searchQuery = "") }.distinctUntilChanged()
+    ) { debouncedQuery, nonSearchFilter ->
         nonSearchFilter.copy(searchQuery = debouncedQuery)
+    }.distinctUntilChanged()
+
+    val pagedItems: Flow<PagingData<MediaItemEntity>> = combine(
+        effectiveFilterFlow,
+        databaseGeneration
+    ) { effectiveFilter, _ ->
+        effectiveFilter
     }.flatMapLatest { effectiveFilter ->
         repository.observeLibraryPaged(effectiveFilter)
     }.cachedIn(viewModelScope)
+
+    val filteredCollections: StateFlow<List<LibraryCollectionSummary>> = combine(
+        effectiveFilterFlow,
+        effectiveBrowseMode,
+        _selectedCollectionName,
+        databaseGeneration
+    ) { filter, mode, selectedCol, _ ->
+        if (mode == LibraryBrowseMode.COLLECTIONS && selectedCol == null) filter else null
+    }.flatMapLatest { activeFilter ->
+        if (activeFilter == null) {
+            flowOf(emptyList())
+        } else {
+            repository.observeFilteredCollections(activeFilter)
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val collectionItems: StateFlow<List<MediaItemEntity>> = combine(
+        _selectedCollectionName,
+        effectiveFilterFlow,
+        databaseGeneration
+    ) { selectedCol, filter, _ ->
+        if (selectedCol.isNullOrBlank()) null else (selectedCol to filter)
+    }.flatMapLatest { pair ->
+        if (pair == null) {
+            flowOf(emptyList())
+        } else {
+            repository.observeCollectionItemsSorted(pair.first, pair.second)
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val syncBanner: StateFlow<SyncBannerState> = repository.observeDriveSyncWork()
         .map { infos ->
@@ -168,11 +246,28 @@ class LibraryViewModel(
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), MetadataBatchBannerState())
 
+    fun setBrowseMode(mode: LibraryBrowseMode) {
+        _selectedCollectionName.value = null
+        _userBrowseModeOverride.value = mode
+    }
+
+    fun openCollection(seriesGroupName: String) {
+        if (seriesGroupName.isNotBlank()) {
+            _selectedCollectionName.value = seriesGroupName
+        }
+    }
+
+    fun closeCollection() {
+        _selectedCollectionName.value = null
+    }
+
     fun updateSearchQuery(query: String) {
         _filterState.update { it.copy(searchQuery = query) }
     }
 
     fun selectCategory(category: MediaCategory?) {
+        _selectedCollectionName.value = null
+        _userBrowseModeOverride.value = null
         _filterState.update { current ->
             val keepPublisher = category == null || category == MediaCategory.QUADRINHOS
             val categoryChanged = current.category != category
@@ -186,14 +281,19 @@ class LibraryViewModel(
     }
 
     fun selectPublisher(publisher: String?) {
+        _selectedCollectionName.value = null
+        _userBrowseModeOverride.value = null
         _filterState.update { it.copy(publisher = if (it.publisher == publisher) null else publisher) }
     }
 
     fun selectGenre(genre: String?) {
+        _selectedCollectionName.value = null
         _filterState.update { it.copy(genre = if (it.genre == genre) null else genre) }
     }
 
     fun selectFranchise(franchise: String?) {
+        _selectedCollectionName.value = null
+        _userBrowseModeOverride.value = null
         _filterState.update { it.copy(franchise = if (it.franchise == franchise) null else franchise) }
     }
 
@@ -218,7 +318,9 @@ class LibraryViewModel(
     }
 
     fun onVisibleItemsChanged(visibleItems: List<MediaItemEntity>) {
-        viewportPrefetchManager.enqueueVisibleItems(visibleItems)
+        if (!settings.value.isTestMode) {
+            viewportPrefetchManager.enqueueVisibleItems(visibleItems)
+        }
     }
 
     fun updateFilters(
@@ -231,6 +333,7 @@ class LibraryViewModel(
         publisher: String? = _filterState.value.publisher,
         franchise: String? = _filterState.value.franchise
     ) {
+        _selectedCollectionName.value = null
         _filterState.update {
             it.copy(
                 publisher = publisher,
@@ -246,6 +349,8 @@ class LibraryViewModel(
     }
 
     fun resetFilters() {
+        _selectedCollectionName.value = null
+        _userBrowseModeOverride.value = null
         _filterState.update {
             LibraryFilterState(searchQuery = it.searchQuery, category = it.category)
         }
@@ -255,6 +360,25 @@ class LibraryViewModel(
         viewModelScope.launch {
             settingsRepository.setLibraryViewModeForOrientation(mode = mode, isLandscape = isLandscape)
         }
+    }
+
+    fun enterOfflineTestMode() {
+        if (_isLoadingTestMode.value) return
+        viewModelScope.launch {
+            _isLoadingTestMode.value = true
+            try {
+                val result = offlineTestModeManager.loadBundledOrFallbackSample()
+                _testModeMessage.value = "Modo Teste ativo: ${result.importedItems} itens em ${result.createdFolders} pastas."
+            } catch (e: Exception) {
+                _testModeMessage.value = "Erro ao iniciar Modo Teste: ${e.localizedMessage ?: "tente novamente"}"
+            } finally {
+                _isLoadingTestMode.value = false
+            }
+        }
+    }
+
+    fun clearTestModeMessage() {
+        _testModeMessage.value = null
     }
 
     fun triggerSync(fullReindex: Boolean = false) {
@@ -296,5 +420,15 @@ class LibraryViewModel(
             settingsRepository.setMetadataBatchPaused(false)
             repository.cancelMetadataBatch()
         }
+    }
+
+    private fun shouldDefaultToCollections(filter: LibraryFilterState): Boolean {
+        return !filter.franchise.isNullOrBlank() ||
+            !filter.publisher.isNullOrBlank() ||
+            filter.category == MediaCategory.REVISTAS
+    }
+
+    private fun canShowCollectionToggle(filter: LibraryFilterState): Boolean {
+        return shouldDefaultToCollections(filter) || filter.category == MediaCategory.QUADRINHOS
     }
 }

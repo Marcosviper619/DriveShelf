@@ -64,11 +64,34 @@ data class FranchiseCount(
 
 data class ClassificationUpdateRow(
     val driveFileId: String,
+    val category: MediaCategory,
     val folderPath: String?,
     val seriesGroupName: String,
     val franchiseName: String?,
     val publisher: String,
     val normalizedGenre: String
+)
+
+data class LibraryCollectionSummary(
+    val collectionKey: String,
+    val seriesGroupName: String,
+    val franchiseName: String?,
+    val category: MediaCategory,
+    val itemCount: Int,
+    val singleDriveFileId: String,
+    val sampleDriveFileId: String,
+    val sampleDisplayTitle: String,
+    val sampleAuthors: String,
+    val sampleIssueNumber: String,
+    val sampleExtension: String,
+    val sampleDrivePath: String,
+    val sampleFileSizeBytes: Long,
+    val sampleLocalCoverPath: String?,
+    val sampleRemoteCoverUrl: String?,
+    val sampleThumbnailLink: String?,
+    val averageRating: Float?,
+    val hasFavorite: Boolean,
+    val hasDownloaded: Boolean
 )
 
 data class GroupedSeriesSummary(
@@ -134,6 +157,12 @@ interface MediaItemDao {
 
     @RawQuery(observedEntities = [MediaItemEntity::class])
     fun getPagedItemsRaw(query: SupportSQLiteQuery): PagingSource<Int, MediaItemEntity>
+
+    @RawQuery(observedEntities = [MediaItemEntity::class])
+    fun observeFilteredCollectionsRaw(query: SupportSQLiteQuery): Flow<List<LibraryCollectionSummary>>
+
+    @RawQuery(observedEntities = [MediaItemEntity::class])
+    fun observeCollectionItemsRaw(query: SupportSQLiteQuery): Flow<List<MediaItemEntity>>
 
     @Query("SELECT * FROM media_items WHERE driveFileId = :driveFileId LIMIT 1")
     fun observeByDriveFileId(driveFileId: String): Flow<MediaItemEntity?>
@@ -305,6 +334,7 @@ interface MediaItemDao {
     @Query(
         """
         UPDATE media_items SET
+            category = :category,
             folderPath = :folderPath,
             seriesGroupName = :seriesGroupName,
             franchiseName = :franchiseName,
@@ -315,6 +345,7 @@ interface MediaItemDao {
     )
     suspend fun updateClassificationFields(
         driveFileId: String,
+        category: MediaCategory,
         folderPath: String?,
         seriesGroupName: String,
         franchiseName: String?,
@@ -328,6 +359,7 @@ interface MediaItemDao {
             chunk.forEach { row ->
                 updateClassificationFields(
                     driveFileId = row.driveFileId,
+                    category = row.category,
                     folderPath = row.folderPath,
                     seriesGroupName = row.seriesGroupName,
                     franchiseName = row.franchiseName,
@@ -951,6 +983,167 @@ interface MediaItemDao {
             val sql = "SELECT media_items.* $fromClause$whereSql$orderBySql"
             return SimpleSQLiteQuery(sql, args.toTypedArray())
         }
+
+        /**
+         * Groups filtered items by Collection/Album (`seriesGroupName`) in a single O(N) GROUP BY pass
+         * compatible with SQLite 3.19+ (Android API 26+). Single-item collections (`itemCount == 1`)
+         * preserve their `singleDriveFileId` so the UI renders them directly as individual edition cards.
+         */
+        fun buildFilteredCollectionsQuery(filter: LibraryFilterState): SupportSQLiteQuery {
+            val args = mutableListOf<Any>()
+            val whereClauses = mutableListOf<String>()
+            val ftsQuery = FilenameParser.toFts4Query(filter.searchQuery)
+
+            val fromClause = if (ftsQuery.isNotBlank()) {
+                whereClauses += "media_items_fts MATCH ?"
+                args += ftsQuery
+                "FROM media_items JOIN media_items_fts ON media_items.rowid = media_items_fts.rowid"
+            } else {
+                "FROM media_items"
+            }
+
+            appendFilterClauses(filter, whereClauses, args)
+
+            val whereSql = if (whereClauses.isNotEmpty()) {
+                " WHERE " + whereClauses.joinToString(" AND ")
+            } else {
+                ""
+            }
+
+            val orderBySql = when (filter.sortOption) {
+                SortOption.TITLE_ASC -> " ORDER BY CASE WHEN g.itemCount > 1 THEN 0 ELSE 1 END ASC, COALESCE(NULLIF(g.seriesGroupName, ''), sm.displayTitle) COLLATE NOCASE ASC"
+                SortOption.MODIFIED_DESC -> " ORDER BY g.maxModifiedTime DESC, COALESCE(NULLIF(g.seriesGroupName, ''), sm.displayTitle) COLLATE NOCASE ASC"
+                SortOption.RATING_DESC -> " ORDER BY COALESCE(g.averageRating, -1.0) DESC, g.itemCount DESC, COALESCE(NULLIF(g.seriesGroupName, ''), sm.displayTitle) COLLATE NOCASE ASC"
+                SortOption.SIZE_DESC -> " ORDER BY g.itemCount DESC, COALESCE(NULLIF(g.seriesGroupName, ''), sm.displayTitle) COLLATE NOCASE ASC"
+            }
+
+            val sql = """
+                WITH grouped AS (
+                    SELECT
+                        CASE WHEN media_items.seriesGroupName != '' THEN media_items.seriesGroupName ELSE '__single__' || media_items.driveFileId END AS collectionKey,
+                        media_items.seriesGroupName AS seriesGroupName,
+                        MAX(NULLIF(media_items.franchiseName, '')) AS franchiseName,
+                        MIN(media_items.category) AS category,
+                        COUNT(*) AS itemCount,
+                        MIN(media_items.driveFileId) AS singleDriveFileId,
+                        MAX(media_items.modifiedTime) AS maxModifiedTime,
+                        AVG(media_items.averageRating) AS averageRating,
+                        MAX(CASE WHEN media_items.isFavorite = 1 THEN 1 ELSE 0 END) AS hasFavorite,
+                        MAX(CASE WHEN media_items.isDownloaded = 1 THEN 1 ELSE 0 END) AS hasDownloaded,
+                        MIN(
+                            CASE
+                                WHEN (media_items.thumbnailLink IS NOT NULL AND media_items.thumbnailLink != '')
+                                  OR (media_items.localCoverPath IS NOT NULL AND media_items.localCoverPath != '')
+                                  OR (media_items.remoteCoverUrl IS NOT NULL AND media_items.remoteCoverUrl != '') THEN '0'
+                                ELSE '1'
+                            END || LOWER(COALESCE(media_items.displayTitle, '')) || CHAR(31) || media_items.driveFileId
+                        ) AS sampleComposite
+                    $fromClause
+                    $whereSql
+                    GROUP BY collectionKey
+                )
+                SELECT
+                    g.collectionKey AS collectionKey,
+                    g.seriesGroupName AS seriesGroupName,
+                    g.franchiseName AS franchiseName,
+                    g.category AS category,
+                    g.itemCount AS itemCount,
+                    g.singleDriveFileId AS singleDriveFileId,
+                    SUBSTR(g.sampleComposite, INSTR(g.sampleComposite, CHAR(31)) + 1) AS sampleDriveFileId,
+                    COALESCE(sm.displayTitle, '') AS sampleDisplayTitle,
+                    COALESCE(sm.authors, '') AS sampleAuthors,
+                    COALESCE(sm.issueNumber, '') AS sampleIssueNumber,
+                    COALESCE(sm.extension, '') AS sampleExtension,
+                    COALESCE(sm.drivePath, '') AS sampleDrivePath,
+                    COALESCE(sm.fileSizeBytes, 0) AS sampleFileSizeBytes,
+                    sm.localCoverPath AS sampleLocalCoverPath,
+                    sm.remoteCoverUrl AS sampleRemoteCoverUrl,
+                    sm.thumbnailLink AS sampleThumbnailLink,
+                    g.averageRating AS averageRating,
+                    g.hasFavorite AS hasFavorite,
+                    g.hasDownloaded AS hasDownloaded
+                FROM grouped g
+                LEFT JOIN media_items sm ON sm.driveFileId = SUBSTR(g.sampleComposite, INSTR(g.sampleComposite, CHAR(31)) + 1)
+                $orderBySql
+            """.trimIndent()
+
+            return SimpleSQLiteQuery(sql, args.toTypedArray())
+        }
+
+        /**
+         * Fetches all editions belonging to a specific Collection/Album (`seriesGroupName`)
+         * while honoring the active filters so drilling into a collection displays ONLY its editions.
+         */
+        fun buildCollectionItemsQuery(
+            seriesGroupName: String,
+            filter: LibraryFilterState
+        ): SupportSQLiteQuery {
+            val args = mutableListOf<Any>()
+            val whereClauses = mutableListOf<String>()
+            val ftsQuery = FilenameParser.toFts4Query(filter.searchQuery)
+
+            val fromClause = if (ftsQuery.isNotBlank()) {
+                whereClauses += "media_items_fts MATCH ?"
+                args += ftsQuery
+                "FROM media_items JOIN media_items_fts ON media_items.rowid = media_items_fts.rowid"
+            } else {
+                "FROM media_items"
+            }
+
+            whereClauses += "media_items.seriesGroupName = ?"
+            args += seriesGroupName
+
+            appendFilterClauses(filter, whereClauses, args)
+
+            val whereSql = " WHERE " + whereClauses.joinToString(" AND ")
+            val sql = "SELECT media_items.* $fromClause$whereSql ORDER BY media_items.displayTitle COLLATE NOCASE ASC"
+            return SimpleSQLiteQuery(sql, args.toTypedArray())
+        }
+
+        private fun appendFilterClauses(
+            filter: LibraryFilterState,
+            whereClauses: MutableList<String>,
+            args: MutableList<Any>
+        ) {
+            filter.category?.let { cat ->
+                whereClauses += "media_items.category = ?"
+                args += cat.name
+            }
+
+            filter.publisher?.takeIf { it.isNotBlank() }?.let { pub ->
+                whereClauses += "media_items.publisher = ?"
+                args += pub
+            }
+
+            filter.franchise?.takeIf { it.isNotBlank() }?.let { franchise ->
+                whereClauses += "media_items.franchiseName = ?"
+                args += franchise
+            }
+
+            filter.genre?.takeIf { it.isNotBlank() }?.let { genre ->
+                whereClauses += "media_items.normalizedGenre = ?"
+                args += genre
+            }
+
+            filter.format?.takeIf { it.isNotBlank() }?.let { ext ->
+                whereClauses += "media_items.extension = ?"
+                args += ext.lowercase()
+            }
+
+            if (filter.downloadedOnly) {
+                whereClauses += "media_items.isDownloaded = 1"
+            }
+
+            filter.metadataStatus?.let { status ->
+                whereClauses += "media_items.metadataStatus = ?"
+                args += status.name
+            }
+
+            if (filter.minRating > 0f) {
+                whereClauses += "media_items.averageRating >= ?"
+                args += filter.minRating
+            }
+        }
     }
 }
 
@@ -976,6 +1169,9 @@ interface RootFolderDao {
 
     @Query("DELETE FROM root_folders WHERE driveFolderId = :driveFolderId")
     suspend fun deleteById(driveFolderId: String)
+
+    @Query("DELETE FROM root_folders")
+    suspend fun deleteAll()
 }
 
 @Dao

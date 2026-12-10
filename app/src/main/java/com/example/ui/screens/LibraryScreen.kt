@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,16 +26,23 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.outlined.CollectionsBookmark
+import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -49,6 +57,9 @@ import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
@@ -69,6 +80,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -79,11 +91,14 @@ import androidx.paging.compose.collectAsLazyPagingItems
 import androidx.paging.compose.itemKey
 import com.example.R
 import com.example.data.local.AppSettings
+import com.example.data.local.dao.LibraryCollectionSummary
 import com.example.data.local.entity.MediaItemEntity
 import com.example.domain.model.LibraryFilterState
 import com.example.domain.model.LibraryStats
 import com.example.domain.model.LibraryViewMode
 import com.example.domain.model.MediaCategory
+import com.example.ui.components.CollectionAlbumCard
+import com.example.ui.components.CollectionAlbumListRow
 import com.example.ui.components.LibrarySideFilterPanelContent
 import com.example.ui.components.MediaCompactListRow
 import com.example.ui.components.MediaGridCard
@@ -94,6 +109,8 @@ import com.example.ui.components.rememberIsLandscape
 import com.example.ui.components.resolveAutoShelfColumns
 import com.example.ui.components.resolveShelfGridColumns
 import com.example.ui.components.shelfGridSpacingFor
+import com.example.ui.components.toSampleMediaItemEntity
+import com.example.ui.viewmodel.LibraryBrowseMode
 import com.example.ui.viewmodel.LibraryViewModel
 import com.example.ui.viewmodel.MetadataBatchBannerState
 import com.example.ui.viewmodel.SyncBannerState
@@ -101,6 +118,7 @@ import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import java.text.NumberFormat
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class, FlowPreview::class)
@@ -118,6 +136,12 @@ fun LibraryScreen(
     val availableGenresWithCount by viewModel.availableGenresWithCount.collectAsStateWithLifecycle()
     val availablePublishersWithCount by viewModel.availablePublishersWithCount.collectAsStateWithLifecycle()
     val availableFranchisesWithCount by viewModel.availableFranchisesWithCount.collectAsStateWithLifecycle()
+    val effectiveBrowseMode by viewModel.effectiveBrowseMode.collectAsStateWithLifecycle()
+    val showCollectionToggle by viewModel.showCollectionToggle.collectAsStateWithLifecycle()
+    val filteredCollections by viewModel.filteredCollections.collectAsStateWithLifecycle()
+    val selectedCollectionName by viewModel.selectedCollectionName.collectAsStateWithLifecycle()
+    val collectionItems by viewModel.collectionItems.collectAsStateWithLifecycle()
+    val isLoadingTestMode by viewModel.isLoadingTestMode.collectAsStateWithLifecycle()
     val syncBanner by viewModel.syncBanner.collectAsStateWithLifecycle()
     val metadataBanner by viewModel.metadataBatchBanner.collectAsStateWithLifecycle()
     val pagedItems = viewModel.pagedItems.collectAsLazyPagingItems()
@@ -125,6 +149,10 @@ fun LibraryScreen(
     val scope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     var widePanelExpanded by rememberSaveable { mutableStateOf(true) }
+
+    BackHandler(enabled = selectedCollectionName != null) {
+        viewModel.closeCollection()
+    }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val isWideLayout = maxWidth >= 600.dp
@@ -174,11 +202,20 @@ fun LibraryScreen(
                     syncBanner = syncBanner,
                     metadataBanner = metadataBanner,
                     pagedItems = pagedItems,
+                    effectiveBrowseMode = effectiveBrowseMode,
+                    showCollectionToggle = showCollectionToggle,
+                    filteredCollections = filteredCollections,
+                    selectedCollectionName = selectedCollectionName,
+                    collectionItems = collectionItems,
+                    isLoadingTestMode = isLoadingTestMode,
                     isWideLayout = true,
                     sidePanelOpen = widePanelExpanded,
                     onToggleSidePanel = { widePanelExpanded = !widePanelExpanded },
                     onUpdateSearchQuery = viewModel::updateSearchQuery,
                     onSelectCategory = viewModel::selectCategory,
+                    onSelectBrowseMode = viewModel::setBrowseMode,
+                    onOpenCollection = viewModel::openCollection,
+                    onCloseCollection = viewModel::closeCollection,
                     onSetViewMode = viewModel::setViewMode,
                     onTriggerSync = { viewModel.triggerSync(fullReindex = false) },
                     onCancelSync = viewModel::cancelSync,
@@ -190,6 +227,7 @@ fun LibraryScreen(
                         viewModel.selectCategory(null)
                         viewModel.resetFilters()
                     },
+                    onEnterOfflineTestMode = viewModel::enterOfflineTestMode,
                     onVisibleItemsChanged = viewModel::onVisibleItemsChanged,
                     onOpenDetails = onOpenDetails,
                     onOpenSettings = onOpenSettings,
@@ -253,6 +291,12 @@ fun LibraryScreen(
                     syncBanner = syncBanner,
                     metadataBanner = metadataBanner,
                     pagedItems = pagedItems,
+                    effectiveBrowseMode = effectiveBrowseMode,
+                    showCollectionToggle = showCollectionToggle,
+                    filteredCollections = filteredCollections,
+                    selectedCollectionName = selectedCollectionName,
+                    collectionItems = collectionItems,
+                    isLoadingTestMode = isLoadingTestMode,
                     isWideLayout = false,
                     sidePanelOpen = drawerState.isOpen,
                     onToggleSidePanel = {
@@ -262,6 +306,9 @@ fun LibraryScreen(
                     },
                     onUpdateSearchQuery = viewModel::updateSearchQuery,
                     onSelectCategory = viewModel::selectCategory,
+                    onSelectBrowseMode = viewModel::setBrowseMode,
+                    onOpenCollection = viewModel::openCollection,
+                    onCloseCollection = viewModel::closeCollection,
                     onSetViewMode = viewModel::setViewMode,
                     onTriggerSync = { viewModel.triggerSync(fullReindex = false) },
                     onCancelSync = viewModel::cancelSync,
@@ -273,6 +320,7 @@ fun LibraryScreen(
                         viewModel.selectCategory(null)
                         viewModel.resetFilters()
                     },
+                    onEnterOfflineTestMode = viewModel::enterOfflineTestMode,
                     onVisibleItemsChanged = viewModel::onVisibleItemsChanged,
                     onOpenDetails = onOpenDetails,
                     onOpenSettings = onOpenSettings,
@@ -283,7 +331,7 @@ fun LibraryScreen(
     }
 }
 
-@OptIn(FlowPreview::class)
+@OptIn(FlowPreview::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun LibraryMainContent(
     filter: LibraryFilterState,
@@ -292,11 +340,20 @@ private fun LibraryMainContent(
     syncBanner: SyncBannerState,
     metadataBanner: MetadataBatchBannerState,
     pagedItems: LazyPagingItems<MediaItemEntity>,
+    effectiveBrowseMode: LibraryBrowseMode,
+    showCollectionToggle: Boolean,
+    filteredCollections: List<LibraryCollectionSummary>,
+    selectedCollectionName: String?,
+    collectionItems: List<MediaItemEntity>,
+    isLoadingTestMode: Boolean,
     isWideLayout: Boolean,
     sidePanelOpen: Boolean,
     onToggleSidePanel: () -> Unit,
     onUpdateSearchQuery: (String) -> Unit,
     onSelectCategory: (MediaCategory?) -> Unit,
+    onSelectBrowseMode: (LibraryBrowseMode) -> Unit,
+    onOpenCollection: (String) -> Unit,
+    onCloseCollection: () -> Unit,
     onSetViewMode: (LibraryViewMode, Boolean) -> Unit,
     onTriggerSync: () -> Unit,
     onCancelSync: () -> Unit,
@@ -304,6 +361,7 @@ private fun LibraryMainContent(
     onCancelMetadataBatch: () -> Unit,
     onResetSideFilters: () -> Unit,
     onResetAllFilters: () -> Unit,
+    onEnterOfflineTestMode: () -> Unit,
     onVisibleItemsChanged: (List<MediaItemEntity>) -> Unit,
     onOpenDetails: (String) -> Unit,
     onOpenSettings: () -> Unit,
@@ -312,6 +370,7 @@ private fun LibraryMainContent(
     val cs = MaterialTheme.colorScheme
     val isLandscape = rememberIsLandscape()
     val activeViewMode = settings.viewModeForOrientation(isLandscape)
+    val ptBrNumberFormat = remember { NumberFormat.getIntegerInstance(Locale("pt", "BR")) }
 
     val activeSideFilterSummary = remember(filter) {
         buildActiveSideFilterSummary(filter)
@@ -323,246 +382,74 @@ private fun LibraryMainContent(
         val resolvedColumns = resolveShelfGridColumns(activeViewMode, maxWidth)
         val gridSpacing = shelfGridSpacingFor(resolvedColumns)
 
-        Column(modifier = Modifier.fillMaxSize()) {
-        // Clean editorial top bar with Categories/Filters button (with badge), View Mode, and Sync
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "DriveShelf",
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = cs.onBackground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "${stats.totalItems} itens • ${stats.downloadedCount} offline",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = cs.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+        // Internal drill-down view for an opened Collection/Album
+        if (selectedCollectionName != null) {
+            val contextLabel = filter.franchise?.takeIf { it.isNotBlank() }
+                ?: filter.publisher?.takeIf { it.isNotBlank() }
+                ?: filter.category?.displayName
+                ?: "Coleção"
 
-            // Clear "Categorias / Filtros" button with active count badge
-            FilledTonalButton(
-                onClick = onToggleSidePanel,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .padding(end = 4.dp)
-                    .testTag("library_filter_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.FilterList,
-                    contentDescription = "Abrir categorias e filtros",
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = if (isWideLayout && sidePanelOpen) "Ocultar" else "Categorias",
-                    style = MaterialTheme.typography.labelLarge,
-                    maxLines = 1,
-                    softWrap = false
-                )
-                if (filter.activeFilterCount > 0) {
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Badge(containerColor = cs.primary, contentColor = cs.onPrimary) {
-                        Text("${filter.activeFilterCount}")
-                    }
-                }
-            }
-
-            // Responsive View Switcher (Auto / List / Fixed 2..8 columns, per-orientation)
-            ShelfLayoutMenuButton(
-                currentMode = activeViewMode,
-                autoResolvedColumns = autoResolvedColumns,
-                isLandscape = isLandscape,
-                onSelectMode = { mode -> onSetViewMode(mode, isLandscape) },
-                testTagPrefix = "library"
-            )
-
-            // Sync Trigger
-            IconButton(
-                onClick = onTriggerSync,
-                enabled = !syncBanner.isRunning,
-                modifier = Modifier.testTag("library_sync_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Sync,
-                    contentDescription = "Sincronizar Google Drive",
-                    tint = if (syncBanner.isRunning) cs.primary else cs.onSurface
-                )
-            }
-        }
-
-        // Instant FTS4 Search Bar (300ms debounced in ViewModel)
-        OutlinedTextField(
-            value = filter.searchQuery,
-            onValueChange = onUpdateSearchQuery,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp)
-                .testTag("library_search_input"),
-            placeholder = {
-                Text(
-                    text = stringResource(R.string.search_placeholder),
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            },
-            leadingIcon = {
-                Icon(
-                    imageVector = Icons.Filled.Search,
-                    contentDescription = "Buscar",
-                    tint = cs.primary
-                )
-            },
-            trailingIcon = {
-                if (filter.searchQuery.isNotEmpty()) {
-                    IconButton(
-                        onClick = { onUpdateSearchQuery("") },
-                        modifier = Modifier.testTag("clear_search_button")
+            Column(modifier = Modifier.fillMaxSize()) {
+                Surface(
+                    color = cs.surfaceContainerLow,
+                    border = BorderStroke(0.5.dp, cs.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 6.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = "Limpar busca"
+                        IconButton(
+                            onClick = onCloseCollection,
+                            modifier = Modifier.testTag("collection_back_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Voltar às coleções"
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "$contextLabel / $selectedCollectionName",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = cs.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${ptBrNumberFormat.format(collectionItems.size)} " +
+                                    if (collectionItems.size == 1) "edição" else "edições" + " • Ordem numérica",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = cs.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        ShelfLayoutMenuButton(
+                            currentMode = activeViewMode,
+                            autoResolvedColumns = autoResolvedColumns,
+                            isLandscape = isLandscape,
+                            onSelectMode = { mode -> onSetViewMode(mode, isLandscape) },
+                            testTagPrefix = "collection"
                         )
                     }
                 }
-            },
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = cs.surfaceContainer,
-                unfocusedContainerColor = cs.surfaceContainer,
-                focusedBorderColor = cs.primary,
-                unfocusedBorderColor = cs.outlineVariant
-            )
-        )
 
-        // Main Category Tabs ONLY (Todos, Livros, Quadrinhos, Revistas)
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            item {
-                FilterChip(
-                    selected = filter.category == null,
-                    onClick = { onSelectCategory(null) },
-                    label = { Text("Todos (${stats.totalItems})", maxLines = 1) },
-                    modifier = Modifier.testTag("chip_category_all")
-                )
-            }
-            item {
-                FilterChip(
-                    selected = filter.category == MediaCategory.LIVROS,
-                    onClick = { onSelectCategory(MediaCategory.LIVROS) },
-                    label = { Text("Livros (${stats.booksCount})", maxLines = 1) },
-                    modifier = Modifier.testTag("chip_category_livros")
-                )
-            }
-            item {
-                FilterChip(
-                    selected = filter.category == MediaCategory.QUADRINHOS,
-                    onClick = { onSelectCategory(MediaCategory.QUADRINHOS) },
-                    label = { Text("Quadrinhos (${stats.comicsCount})", maxLines = 1) },
-                    modifier = Modifier.testTag("chip_category_quadrinhos")
-                )
-            }
-            item {
-                FilterChip(
-                    selected = filter.category == MediaCategory.REVISTAS,
-                    onClick = { onSelectCategory(MediaCategory.REVISTAS) },
-                    label = { Text("Revistas (${stats.magazinesCount})", maxLines = 1) },
-                    modifier = Modifier.testTag("chip_category_revistas")
-                )
-            }
-        }
-
-        // Single compact removable pill whenever any side filter is active (never wraps onto multiple rows)
-        if (activeSideFilterSummary != null) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                InputChip(
-                    selected = true,
-                    onClick = onResetSideFilters,
-                    label = {
+                if (collectionItems.isEmpty()) {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
                         Text(
-                            text = activeSideFilterSummary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            text = "Nenhuma edição encontrada nesta coleção.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = cs.onSurfaceVariant
                         )
-                    },
-                    trailingIcon = {
-                        Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = "Remover filtro ativo",
-                            modifier = Modifier.size(16.dp)
-                        )
-                    },
-                    colors = InputChipDefaults.inputChipColors(
-                        selectedContainerColor = cs.primaryContainer,
-                        selectedLabelColor = cs.onPrimaryContainer,
-                        selectedTrailingIconColor = cs.onPrimaryContainer
-                    ),
-                    modifier = Modifier.testTag("active_side_filter_pill")
-                )
-            }
-        }
-
-        // Live background job banners
-        SyncProgressBanner(state = syncBanner, onCancel = onCancelSync)
-        MetadataBatchBanner(
-            state = metadataBanner,
-            onTogglePause = onTogglePauseMetadataBatch,
-            onCancel = onCancelMetadataBatch
-        )
-
-        // Main Paging 3 Content
-        val isEmpty = pagedItems.itemCount == 0 && pagedItems.loadState.refresh is LoadState.NotLoading
-
-        if (isEmpty) {
-            LibraryEmptyState(
-                hasAnyItemsInDb = stats.totalItems > 0,
-                isConnected = settings.userProfile.isConnected,
-                onResetFilters = onResetAllFilters,
-                onOpenSettings = onOpenSettings,
-                onSyncNow = onTriggerSync
-            )
-        } else {
-            AnimatedContent(
-                targetState = activeViewMode == LibraryViewMode.LIST,
-                label = "library_view_mode_transition",
-                modifier = Modifier.weight(1f)
-            ) { isListMode ->
-                if (!isListMode) {
-                    val gridState = rememberLazyGridState()
-                    LaunchedEffect(gridState, pagedItems.itemCount) {
-                        snapshotFlow {
-                            gridState.layoutInfo.visibleItemsInfo.map { it.index }
-                        }
-                            .distinctUntilChanged()
-                            .debounce(400L)
-                            .collect { indices ->
-                                val visible = indices.mapNotNull { idx ->
-                                    if (idx in 0 until pagedItems.itemCount) pagedItems.peek(idx) else null
-                                }
-                                onVisibleItemsChanged(visible)
-                            }
                     }
-
+                } else if (activeViewMode != LibraryViewMode.LIST) {
                     LazyVerticalGrid(
-                        state = gridState,
                         columns = GridCells.Fixed(resolvedColumns),
                         contentPadding = PaddingValues(
                             horizontal = gridSpacing.contentPaddingHorizontal,
@@ -572,62 +459,521 @@ private fun LibraryMainContent(
                         verticalArrangement = Arrangement.spacedBy(gridSpacing.verticalGap),
                         modifier = Modifier
                             .fillMaxSize()
-                            .testTag("library_grid_$resolvedColumns")
+                            .testTag("collection_editions_grid_$resolvedColumns")
                     ) {
                         items(
-                            count = pagedItems.itemCount,
-                            key = pagedItems.itemKey { it.driveFileId }
-                        ) { index ->
-                            val item = pagedItems[index]
-                            if (item != null) {
-                                MediaGridCard(
-                                    item = item,
-                                    columns = resolvedColumns,
-                                    onClick = { onOpenDetails(item.driveFileId) }
-                                )
-                            }
+                            items = collectionItems,
+                            key = { it.driveFileId }
+                        ) { item ->
+                            MediaGridCard(
+                                item = item,
+                                columns = resolvedColumns,
+                                onClick = { onOpenDetails(item.driveFileId) }
+                            )
                         }
                     }
                 } else {
-                    val listState = rememberLazyListState()
-                    LaunchedEffect(listState, pagedItems.itemCount) {
-                        snapshotFlow {
-                            listState.layoutInfo.visibleItemsInfo.map { it.index }
-                        }
-                            .distinctUntilChanged()
-                            .debounce(400L)
-                            .collect { indices ->
-                                val visible = indices.mapNotNull { idx ->
-                                    if (idx in 0 until pagedItems.itemCount) pagedItems.peek(idx) else null
-                                }
-                                onVisibleItemsChanged(visible)
-                            }
-                    }
-
                     LazyColumn(
-                        state = listState,
                         contentPadding = PaddingValues(16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier
                             .fillMaxSize()
-                            .testTag("library_list_compact")
+                            .testTag("collection_editions_list")
                     ) {
                         items(
-                            count = pagedItems.itemCount,
-                            key = pagedItems.itemKey { it.driveFileId }
-                        ) { index ->
-                            val item = pagedItems[index]
-                            if (item != null) {
-                                MediaCompactListRow(
-                                    item = item,
-                                    onClick = { onOpenDetails(item.driveFileId) }
+                            items = collectionItems,
+                            key = { it.driveFileId }
+                        ) { item ->
+                            MediaCompactListRow(
+                                item = item,
+                                onClick = { onOpenDetails(item.driveFileId) }
+                            )
+                        }
+                    }
+                }
+            }
+            return@BoxWithConstraints
+        }
+
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Polished two-line header so "40.843 itens • 2 offline" is NEVER clipped by "Categorias"
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 4.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "DriveShelf",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = cs.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    // Clear "Categorias" button with active filter count badge
+                    FilledTonalButton(
+                        onClick = onToggleSidePanel,
+                        contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .padding(end = 2.dp)
+                            .testTag("library_filter_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.FilterList,
+                            contentDescription = "Abrir categorias e filtros",
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = if (isWideLayout && sidePanelOpen) "Ocultar" else "Categorias",
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        if (filter.activeFilterCount > 0) {
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Badge(containerColor = cs.primary, contentColor = cs.onPrimary) {
+                                Text("${filter.activeFilterCount}")
+                            }
+                        }
+                    }
+
+                    // Responsive View Switcher (Auto / List / Fixed 2..8 columns, per-orientation)
+                    ShelfLayoutMenuButton(
+                        currentMode = activeViewMode,
+                        autoResolvedColumns = autoResolvedColumns,
+                        isLandscape = isLandscape,
+                        onSelectMode = { mode -> onSetViewMode(mode, isLandscape) },
+                        testTagPrefix = "library"
+                    )
+
+                    // Sync Trigger
+                    IconButton(
+                        onClick = onTriggerSync,
+                        enabled = !syncBanner.isRunning && !settings.isTestMode,
+                        modifier = Modifier.testTag("library_sync_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Sync,
+                            contentDescription = "Sincronizar Google Drive",
+                            tint = when {
+                                settings.isTestMode -> cs.onSurfaceVariant.copy(alpha = 0.4f)
+                                syncBanner.isRunning -> cs.primary
+                                else -> cs.onSurface
+                            }
+                        )
+                    }
+                }
+
+                // Full-width stats subtitle row (never competes horizontally with action buttons)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(end = 8.dp, top = 1.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "${ptBrNumberFormat.format(stats.totalItems)} itens • ${ptBrNumberFormat.format(stats.downloadedCount)} offline",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = cs.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (settings.isTestMode) {
+                        Surface(
+                            color = cs.tertiaryContainer,
+                            shape = RoundedCornerShape(6.dp),
+                            modifier = Modifier.testTag("library_test_mode_pill")
+                        ) {
+                            Text(
+                                text = "MODO TESTE",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = cs.onTertiaryContainer,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Instant FTS4 Search Bar (300ms debounced in ViewModel)
+            OutlinedTextField(
+                value = filter.searchQuery,
+                onValueChange = onUpdateSearchQuery,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .testTag("library_search_input"),
+                placeholder = {
+                    Text(
+                        text = stringResource(R.string.search_placeholder),
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Filled.Search,
+                        contentDescription = "Buscar",
+                        tint = cs.primary
+                    )
+                },
+                trailingIcon = {
+                    if (filter.searchQuery.isNotEmpty()) {
+                        IconButton(
+                            onClick = { onUpdateSearchQuery("") },
+                            modifier = Modifier.testTag("clear_search_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = "Limpar busca"
+                            )
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = cs.surfaceContainer,
+                    unfocusedContainerColor = cs.surfaceContainer,
+                    focusedBorderColor = cs.primary,
+                    unfocusedBorderColor = cs.outlineVariant
+                )
+            )
+
+            // Main Category Tabs ONLY (Todos, Livros, Quadrinhos, Revistas)
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                item {
+                    FilterChip(
+                        selected = filter.category == null,
+                        onClick = { onSelectCategory(null) },
+                        label = { Text("Todos (${ptBrNumberFormat.format(stats.totalItems)})", maxLines = 1) },
+                        modifier = Modifier.testTag("chip_category_all")
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = filter.category == MediaCategory.LIVROS,
+                        onClick = { onSelectCategory(MediaCategory.LIVROS) },
+                        label = { Text("Livros (${ptBrNumberFormat.format(stats.booksCount)})", maxLines = 1) },
+                        modifier = Modifier.testTag("chip_category_livros")
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = filter.category == MediaCategory.QUADRINHOS,
+                        onClick = { onSelectCategory(MediaCategory.QUADRINHOS) },
+                        label = { Text("Quadrinhos (${ptBrNumberFormat.format(stats.comicsCount)})", maxLines = 1) },
+                        modifier = Modifier.testTag("chip_category_quadrinhos")
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = filter.category == MediaCategory.REVISTAS,
+                        onClick = { onSelectCategory(MediaCategory.REVISTAS) },
+                        label = { Text("Revistas (${ptBrNumberFormat.format(stats.magazinesCount)})", maxLines = 1) },
+                        modifier = Modifier.testTag("chip_category_revistas")
+                    )
+                }
+            }
+
+            // Compact bar for active side filter pill AND discrete "Coleções | Edições" toggle
+            if (activeSideFilterSummary != null || showCollectionToggle) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (activeSideFilterSummary != null) {
+                        InputChip(
+                            selected = true,
+                            onClick = onResetSideFilters,
+                            label = {
+                                Text(
+                                    text = activeSideFilterSummary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
+                            },
+                            trailingIcon = {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "Remover filtro ativo",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            colors = InputChipDefaults.inputChipColors(
+                                selectedContainerColor = cs.primaryContainer,
+                                selectedLabelColor = cs.onPrimaryContainer,
+                                selectedTrailingIconColor = cs.onPrimaryContainer
+                            ),
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .testTag("active_side_filter_pill")
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.weight(1f))
+
+                    if (showCollectionToggle) {
+                        SingleChoiceSegmentedButtonRow(
+                            modifier = Modifier.testTag("library_browse_mode_toggle")
+                        ) {
+                            SegmentedButton(
+                                selected = effectiveBrowseMode == LibraryBrowseMode.COLLECTIONS,
+                                onClick = { onSelectBrowseMode(LibraryBrowseMode.COLLECTIONS) },
+                                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                                icon = {},
+                                modifier = Modifier.testTag("toggle_mode_collections")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.CollectionsBookmark,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "Coleções",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                            SegmentedButton(
+                                selected = effectiveBrowseMode == LibraryBrowseMode.EDITIONS,
+                                onClick = { onSelectBrowseMode(LibraryBrowseMode.EDITIONS) },
+                                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                                icon = {},
+                                modifier = Modifier.testTag("toggle_mode_editions")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.GridView,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "Edições",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
-        }
+
+            // Live background job banners
+            SyncProgressBanner(state = syncBanner, onCancel = onCancelSync)
+            MetadataBatchBanner(
+                state = metadataBanner,
+                onTogglePause = onTogglePauseMetadataBatch,
+                onCancel = onCancelMetadataBatch
+            )
+
+            // Main Content: Collections/Albums View OR Paging 3 Editions View
+            if (effectiveBrowseMode == LibraryBrowseMode.COLLECTIONS && stats.totalItems > 0) {
+                if (filteredCollections.isEmpty()) {
+                    LibraryEmptyState(
+                        hasAnyItemsInDb = stats.totalItems > 0,
+                        isConnected = settings.userProfile.isConnected,
+                        isLoadingTestMode = isLoadingTestMode,
+                        onResetFilters = onResetAllFilters,
+                        onOpenSettings = onOpenSettings,
+                        onSyncNow = onTriggerSync,
+                        onEnterOfflineTestMode = onEnterOfflineTestMode
+                    )
+                } else {
+                    AnimatedContent(
+                        targetState = activeViewMode == LibraryViewMode.LIST,
+                        label = "library_collections_view_mode_transition",
+                        modifier = Modifier.weight(1f)
+                    ) { isListMode ->
+                        if (!isListMode) {
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(resolvedColumns),
+                                contentPadding = PaddingValues(
+                                    horizontal = gridSpacing.contentPaddingHorizontal,
+                                    vertical = gridSpacing.contentPaddingVertical
+                                ),
+                                horizontalArrangement = Arrangement.spacedBy(gridSpacing.horizontalGap),
+                                verticalArrangement = Arrangement.spacedBy(gridSpacing.verticalGap),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .testTag("library_collections_grid_$resolvedColumns")
+                            ) {
+                                items(
+                                    items = filteredCollections,
+                                    key = { it.collectionKey }
+                                ) { summary ->
+                                    if (summary.itemCount == 1) {
+                                        val singleItem = remember(summary) { summary.toSampleMediaItemEntity() }
+                                        MediaGridCard(
+                                            item = singleItem,
+                                            columns = resolvedColumns,
+                                            onClick = { onOpenDetails(summary.singleDriveFileId) }
+                                        )
+                                    } else {
+                                        CollectionAlbumCard(
+                                            summary = summary,
+                                            columns = resolvedColumns,
+                                            onClick = { onOpenCollection(summary.seriesGroupName) }
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            LazyColumn(
+                                contentPadding = PaddingValues(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .testTag("library_collections_list")
+                            ) {
+                                items(
+                                    items = filteredCollections,
+                                    key = { it.collectionKey }
+                                ) { summary ->
+                                    if (summary.itemCount == 1) {
+                                        val singleItem = remember(summary) { summary.toSampleMediaItemEntity() }
+                                        MediaCompactListRow(
+                                            item = singleItem,
+                                            onClick = { onOpenDetails(summary.singleDriveFileId) }
+                                        )
+                                    } else {
+                                        CollectionAlbumListRow(
+                                            summary = summary,
+                                            onClick = { onOpenCollection(summary.seriesGroupName) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                val isEmpty = pagedItems.itemCount == 0 && pagedItems.loadState.refresh is LoadState.NotLoading
+
+                if (isEmpty) {
+                    LibraryEmptyState(
+                        hasAnyItemsInDb = stats.totalItems > 0,
+                        isConnected = settings.userProfile.isConnected,
+                        isLoadingTestMode = isLoadingTestMode,
+                        onResetFilters = onResetAllFilters,
+                        onOpenSettings = onOpenSettings,
+                        onSyncNow = onTriggerSync,
+                        onEnterOfflineTestMode = onEnterOfflineTestMode
+                    )
+                } else {
+                    AnimatedContent(
+                        targetState = activeViewMode == LibraryViewMode.LIST,
+                        label = "library_view_mode_transition",
+                        modifier = Modifier.weight(1f)
+                    ) { isListMode ->
+                        if (!isListMode) {
+                            val gridState = rememberLazyGridState()
+                            LaunchedEffect(gridState, pagedItems.itemCount) {
+                                snapshotFlow {
+                                    gridState.layoutInfo.visibleItemsInfo.map { it.index }
+                                }
+                                    .distinctUntilChanged()
+                                    .debounce(400L)
+                                    .collect { indices ->
+                                        val visible = indices.mapNotNull { idx ->
+                                            if (idx in 0 until pagedItems.itemCount) pagedItems.peek(idx) else null
+                                        }
+                                        onVisibleItemsChanged(visible)
+                                    }
+                            }
+
+                            LazyVerticalGrid(
+                                state = gridState,
+                                columns = GridCells.Fixed(resolvedColumns),
+                                contentPadding = PaddingValues(
+                                    horizontal = gridSpacing.contentPaddingHorizontal,
+                                    vertical = gridSpacing.contentPaddingVertical
+                                ),
+                                horizontalArrangement = Arrangement.spacedBy(gridSpacing.horizontalGap),
+                                verticalArrangement = Arrangement.spacedBy(gridSpacing.verticalGap),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .testTag("library_grid_$resolvedColumns")
+                            ) {
+                                items(
+                                    count = pagedItems.itemCount,
+                                    key = pagedItems.itemKey { it.driveFileId }
+                                ) { index ->
+                                    val item = pagedItems[index]
+                                    if (item != null) {
+                                        MediaGridCard(
+                                            item = item,
+                                            columns = resolvedColumns,
+                                            onClick = { onOpenDetails(item.driveFileId) }
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            val listState = rememberLazyListState()
+                            LaunchedEffect(listState, pagedItems.itemCount) {
+                                snapshotFlow {
+                                    listState.layoutInfo.visibleItemsInfo.map { it.index }
+                                }
+                                    .distinctUntilChanged()
+                                    .debounce(400L)
+                                    .collect { indices ->
+                                        val visible = indices.mapNotNull { idx ->
+                                            if (idx in 0 until pagedItems.itemCount) pagedItems.peek(idx) else null
+                                        }
+                                        onVisibleItemsChanged(visible)
+                                    }
+                            }
+
+                            LazyColumn(
+                                state = listState,
+                                contentPadding = PaddingValues(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .testTag("library_list_compact")
+                            ) {
+                                items(
+                                    count = pagedItems.itemCount,
+                                    key = pagedItems.itemKey { it.driveFileId }
+                                ) { index ->
+                                    val item = pagedItems[index]
+                                    if (item != null) {
+                                        MediaCompactListRow(
+                                            item = item,
+                                            onClick = { onOpenDetails(item.driveFileId) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -649,9 +995,11 @@ private fun buildActiveSideFilterSummary(filter: LibraryFilterState): String? {
 private fun LibraryEmptyState(
     hasAnyItemsInDb: Boolean,
     isConnected: Boolean,
+    isLoadingTestMode: Boolean,
     onResetFilters: () -> Unit,
     onOpenSettings: () -> Unit,
-    onSyncNow: () -> Unit
+    onSyncNow: () -> Unit,
+    onEnterOfflineTestMode: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -666,10 +1014,10 @@ private fun LibraryEmptyState(
             contentScale = ContentScale.Crop,
             modifier = Modifier
                 .widthIn(max = 280.dp)
-                .height(190.dp)
+                .height(180.dp)
                 .clip(RoundedCornerShape(18.dp))
         )
-        Spacer(modifier = Modifier.height(20.dp))
+        Spacer(modifier = Modifier.height(18.dp))
         Text(
             text = if (hasAnyItemsInDb) "Nenhum resultado encontrado" else stringResource(R.string.empty_library_title),
             style = MaterialTheme.typography.headlineSmall,
@@ -687,7 +1035,7 @@ private fun LibraryEmptyState(
             textAlign = TextAlign.Center,
             modifier = Modifier.widthIn(max = 340.dp)
         )
-        Spacer(modifier = Modifier.height(20.dp))
+        Spacer(modifier = Modifier.height(18.dp))
 
         if (hasAnyItemsInDb) {
             OutlinedButton(
@@ -697,19 +1045,50 @@ private fun LibraryEmptyState(
                 Text("Limpar filtros")
             }
         } else {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Button(
-                    onClick = onOpenSettings,
-                    modifier = Modifier.testTag("empty_setup_drive_button")
-                ) {
-                    Text(if (isConnected) "Escolher pastas" else "Conectar Google Drive")
-                }
-                if (isConnected) {
-                    OutlinedButton(
-                        onClick = onSyncNow,
-                        modifier = Modifier.testTag("empty_sync_now_button")
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Button(
+                        onClick = onOpenSettings,
+                        enabled = !isLoadingTestMode,
+                        modifier = Modifier.testTag("empty_setup_drive_button")
                     ) {
-                        Text("Sincronizar")
+                        Text(if (isConnected) "Escolher pastas" else "Conectar Google Drive")
+                    }
+                    if (isConnected) {
+                        OutlinedButton(
+                            onClick = onSyncNow,
+                            enabled = !isLoadingTestMode,
+                            modifier = Modifier.testTag("empty_sync_now_button")
+                        ) {
+                            Text("Sincronizar")
+                        }
+                    }
+                }
+
+                // Subtle secondary button for Offline Test Mode in the emulator
+                OutlinedButton(
+                    onClick = onEnterOfflineTestMode,
+                    enabled = !isLoadingTestMode,
+                    modifier = Modifier.testTag("empty_offline_test_mode_button")
+                ) {
+                    if (isLoadingTestMode) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Carregando amostra…")
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.Science,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Modo Teste (Offline)")
                     }
                 }
             }
