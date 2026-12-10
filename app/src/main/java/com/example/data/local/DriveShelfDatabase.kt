@@ -45,7 +45,7 @@ class DriveShelfConverters {
         MediaItemFts::class,
         SyncCheckpointEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 @TypeConverters(DriveShelfConverters::class)
@@ -119,6 +119,20 @@ abstract class DriveShelfDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Non-destructive migration adding full folderPath, franchiseName, and B-tree indices
+         * on rootFolderId & franchiseName for 3-level Franchise -> Series -> Issues navigation
+         * and instant recursive folder counts.
+         */
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE media_items ADD COLUMN folderPath TEXT")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN franchiseName TEXT")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_media_items_rootFolderId ON media_items(rootFolderId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_media_items_franchiseName ON media_items(franchiseName)")
+            }
+        }
+
         fun build(context: Context): DriveShelfDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
@@ -126,7 +140,14 @@ abstract class DriveShelfDatabase : RoomDatabase() {
                 DB_NAME
             )
                 .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(
+                    MIGRATION_1_2,
+                    MIGRATION_2_3,
+                    MIGRATION_3_4,
+                    MIGRATION_4_5,
+                    MIGRATION_5_6,
+                    MIGRATION_6_7
+                )
                 .fallbackToDestructiveMigration(dropAllTables = true)
                 .build()
         }

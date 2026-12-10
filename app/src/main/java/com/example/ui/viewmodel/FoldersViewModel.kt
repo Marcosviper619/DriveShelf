@@ -4,6 +4,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.paging.PagingData
 import androidx.paging.cachedIn
+import com.example.data.local.AppSettings
+import com.example.data.local.SettingsRepository
 import com.example.data.local.dao.FolderSummary
 import com.example.data.local.dao.GroupedSeriesSummary
 import com.example.data.local.entity.MediaItemEntity
@@ -51,18 +53,54 @@ data class DriveFolderPickerState(
     val errorMessage: String? = null
 )
 
+sealed interface SeriesOrFranchiseEntry {
+    val sortCount: Int
+    val sortName: String
+    val key: String
+
+    data class FranchiseCollection(
+        val franchiseName: String,
+        val category: MediaCategory,
+        val seriesList: List<GroupedSeriesSummary>,
+        val totalItemCount: Int,
+        val sampleDriveFileId: String,
+        val sampleLocalCoverPath: String?,
+        val sampleRemoteCoverUrl: String?,
+        val sampleThumbnailLink: String?
+    ) : SeriesOrFranchiseEntry {
+        override val sortCount: Int get() = totalItemCount
+        override val sortName: String get() = franchiseName
+        override val key: String get() = "franchise_$franchiseName"
+    }
+
+    data class SingleSeries(
+        val series: GroupedSeriesSummary
+    ) : SeriesOrFranchiseEntry {
+        override val sortCount: Int get() = series.itemCount
+        override val sortName: String get() = series.seriesGroupName
+        override val key: String get() = "series_group_${series.seriesGroupName}"
+    }
+}
+
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class FoldersViewModel(
     private val repository: LibraryRepository,
+    private val settingsRepository: SettingsRepository,
     private val viewportPrefetchManager: ViewportPrefetchManager,
     databaseGeneration: StateFlow<Int>
 ) : ViewModel() {
+
+    val settings: StateFlow<AppSettings> = settingsRepository.settingsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettings())
 
     private val _viewMode = MutableStateFlow(FoldersViewMode.FOLDER_TREE)
     val viewMode: StateFlow<FoldersViewMode> = _viewMode.asStateFlow()
 
     private val _seriesCategoryFilter = MutableStateFlow<MediaCategory?>(null)
     val seriesCategoryFilter: StateFlow<MediaCategory?> = _seriesCategoryFilter.asStateFlow()
+
+    private val _selectedFranchise = MutableStateFlow<String?>(null)
+    val selectedFranchise: StateFlow<String?> = _selectedFranchise.asStateFlow()
 
     private val _selectedSeriesGroup = MutableStateFlow<String?>(null)
     val selectedSeriesGroup: StateFlow<String?> = _selectedSeriesGroup.asStateFlow()
@@ -72,9 +110,6 @@ class FoldersViewModel(
 
     private val _folderSearchQuery = MutableStateFlow("")
     val folderSearchQuery: StateFlow<String> = _folderSearchQuery.asStateFlow()
-
-    private val _folderFilesViewMode = MutableStateFlow(LibraryViewMode.GRID_3)
-    val folderFilesViewMode: StateFlow<LibraryViewMode> = _folderFilesViewMode.asStateFlow()
 
     val currentFolder: StateFlow<FolderSummary?> = _breadcrumbs
         .combine(databaseGeneration) { list, _ -> list.lastOrNull() }
@@ -125,6 +160,36 @@ class FoldersViewModel(
         .flatMapLatest { category -> repository.observeGroupedSeries(category) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    /**
+     * Smart zero-extra-click list:
+     * - Franchises containing 2+ distinct series appear as a collapsible FranchiseCollection card
+     *   (e.g., "Homem-Aranha • 9 séries • 612 edições").
+     * - Standalone series (no franchise or only 1 series in that franchise) appear directly so
+     *   1 tap opens their issues without an extra navigation hop.
+     */
+    val seriesAndFranchiseEntries: StateFlow<List<SeriesOrFranchiseEntry>> = combine(
+        groupedSeries,
+        _seriesCategoryFilter
+    ) { seriesList, _ ->
+        buildSeriesAndFranchiseEntries(seriesList)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val selectedFranchiseSeries: StateFlow<List<GroupedSeriesSummary>> = combine(
+        groupedSeries,
+        _selectedFranchise
+    ) { seriesList, franchise ->
+        if (franchise.isNullOrBlank()) {
+            emptyList()
+        } else {
+            seriesList
+                .filter { it.franchiseName.equals(franchise, ignoreCase = true) }
+                .sortedWith(
+                    compareByDescending<GroupedSeriesSummary> { it.itemCount }
+                        .thenBy { it.seriesGroupName.lowercase() }
+                )
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val selectedSeriesItems: Flow<PagingData<MediaItemEntity>> = combine(
         _selectedSeriesGroup,
         databaseGeneration
@@ -145,6 +210,7 @@ class FoldersViewModel(
         _viewMode.value = mode
         if (mode == FoldersViewMode.FOLDER_TREE) {
             _selectedSeriesGroup.value = null
+            _selectedFranchise.value = null
         }
     }
 
@@ -152,12 +218,25 @@ class FoldersViewModel(
         _folderSearchQuery.value = query
     }
 
-    fun setFolderFilesViewMode(mode: LibraryViewMode) {
-        _folderFilesViewMode.value = mode
+    fun setShelfViewMode(mode: LibraryViewMode, isLandscape: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setLibraryViewModeForOrientation(mode = mode, isLandscape = isLandscape)
+        }
     }
 
     fun selectSeriesCategoryFilter(category: MediaCategory?) {
         _seriesCategoryFilter.value = category
+        _selectedFranchise.value = null
+        _selectedSeriesGroup.value = null
+    }
+
+    fun openFranchise(franchiseName: String) {
+        _selectedFranchise.value = franchiseName
+        _selectedSeriesGroup.value = null
+    }
+
+    fun closeFranchise() {
+        _selectedFranchise.value = null
     }
 
     fun openSeriesGroup(seriesGroupName: String) {
@@ -187,15 +266,74 @@ class FoldersViewModel(
     }
 
     fun navigateUp(): Boolean {
-        if (_viewMode.value == FoldersViewMode.GROUPED_SERIES && _selectedSeriesGroup.value != null) {
-            _selectedSeriesGroup.value = null
-            return true
+        if (_viewMode.value == FoldersViewMode.GROUPED_SERIES) {
+            if (_selectedSeriesGroup.value != null) {
+                _selectedSeriesGroup.value = null
+                return true
+            }
+            if (_selectedFranchise.value != null) {
+                _selectedFranchise.value = null
+                return true
+            }
         }
         val current = _breadcrumbs.value
         if (current.isEmpty()) return false
         _folderSearchQuery.value = ""
         _breadcrumbs.value = current.dropLast(1)
         return true
+    }
+
+    private fun buildSeriesAndFranchiseEntries(
+        seriesList: List<GroupedSeriesSummary>
+    ): List<SeriesOrFranchiseEntry> {
+        if (seriesList.isEmpty()) return emptyList()
+        val byFranchise = linkedMapOf<String, MutableList<GroupedSeriesSummary>>()
+        val standalone = mutableListOf<GroupedSeriesSummary>()
+
+        for (series in seriesList) {
+            val franchise = series.franchiseName?.trim()?.takeIf { it.isNotBlank() }
+            if (franchise != null) {
+                byFranchise.getOrPut(franchise) { mutableListOf() }.add(series)
+            } else {
+                standalone.add(series)
+            }
+        }
+
+        val entries = mutableListOf<SeriesOrFranchiseEntry>()
+        for ((franchiseName, members) in byFranchise) {
+            if (members.size >= 2) {
+                val sortedMembers = members.sortedWith(
+                    compareByDescending<GroupedSeriesSummary> { it.itemCount }
+                        .thenBy { it.seriesGroupName.lowercase() }
+                )
+                val coverHolder = sortedMembers.firstOrNull {
+                    !it.sampleThumbnailLink.isNullOrBlank() ||
+                        !it.sampleLocalCoverPath.isNullOrBlank() ||
+                        !it.sampleRemoteCoverUrl.isNullOrBlank()
+                } ?: sortedMembers.first()
+                entries.add(
+                    SeriesOrFranchiseEntry.FranchiseCollection(
+                        franchiseName = franchiseName,
+                        category = sortedMembers.first().category,
+                        seriesList = sortedMembers,
+                        totalItemCount = sortedMembers.sumOf { it.itemCount },
+                        sampleDriveFileId = coverHolder.sampleDriveFileId,
+                        sampleLocalCoverPath = coverHolder.sampleLocalCoverPath,
+                        sampleRemoteCoverUrl = coverHolder.sampleRemoteCoverUrl,
+                        sampleThumbnailLink = coverHolder.sampleThumbnailLink
+                    )
+                )
+            } else {
+                standalone.addAll(members)
+            }
+        }
+
+        standalone.forEach { entries.add(SeriesOrFranchiseEntry.SingleSeries(it)) }
+
+        return entries.sortedWith(
+            compareByDescending<SeriesOrFranchiseEntry> { it.sortCount }
+                .thenBy { it.sortName.lowercase() }
+        )
     }
 
     fun enrichCurrentFolderMetadata() {

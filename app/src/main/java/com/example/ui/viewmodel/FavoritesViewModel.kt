@@ -68,9 +68,9 @@ class FavoritesViewModel(
         _selectedCategory.value = category
     }
 
-    fun setViewMode(mode: LibraryViewMode) {
+    fun setViewMode(mode: LibraryViewMode, isLandscape: Boolean) {
         viewModelScope.launch {
-            settingsRepository.setLibraryViewMode(mode)
+            settingsRepository.setLibraryViewModeForOrientation(mode = mode, isLandscape = isLandscape)
         }
     }
 }

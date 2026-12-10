@@ -33,7 +33,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -169,7 +171,15 @@ fun DriveShelfApp(container: AppContainer) {
                                             contentDescription = dest.label
                                         )
                                     },
-                                    label = { Text(dest.label) },
+                                    label = {
+                                        Text(
+                                            text = dest.label,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp)
+                                        )
+                                    },
                                     modifier = Modifier.testTag("nav_tab_${dest.route}")
                                 )
                             }
@@ -197,7 +207,15 @@ fun DriveShelfApp(container: AppContainer) {
                                             contentDescription = dest.label
                                         )
                                     },
-                                    label = { Text(dest.label) },
+                                    label = {
+                                        Text(
+                                            text = dest.label,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp)
+                                        )
+                                    },
                                     modifier = Modifier.testTag("nav_rail_${dest.route}")
                                 )
                             }

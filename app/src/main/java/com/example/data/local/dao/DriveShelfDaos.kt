@@ -35,8 +35,10 @@ data class DriveFileSyncPayload(
     val parentFolderId: String,
     val seriesId: String?,
     val seriesGroupName: String,
+    val franchiseName: String? = null,
     val normalizedGenre: String,
     val publisher: String = "",
+    val folderPath: String? = null,
     val drivePath: String,
     val mimeType: String,
     val extension: String,
@@ -50,8 +52,28 @@ data class PublisherCount(
     val itemCount: Int
 )
 
+data class GenreCount(
+    val genre: String,
+    val itemCount: Int
+)
+
+data class FranchiseCount(
+    val franchiseName: String,
+    val itemCount: Int
+)
+
+data class ClassificationUpdateRow(
+    val driveFileId: String,
+    val folderPath: String?,
+    val seriesGroupName: String,
+    val franchiseName: String?,
+    val publisher: String,
+    val normalizedGenre: String
+)
+
 data class GroupedSeriesSummary(
     val seriesGroupName: String,
+    val franchiseName: String?,
     val category: MediaCategory,
     val itemCount: Int,
     val sampleDriveFileId: String,
@@ -97,6 +119,7 @@ data class MetadataCatalogRecord(
     val author: String,
     val publisher: String,
     val seriesName: String,
+    val franchiseName: String? = null,
     val genre: String,
     val synopsis: String,
     val pageCount: Int? = null,
@@ -145,6 +168,7 @@ interface MediaItemDao {
         """
         SELECT
             m.seriesGroupName AS seriesGroupName,
+            MAX(NULLIF(m.franchiseName, '')) AS franchiseName,
             m.category AS category,
             COUNT(*) AS itemCount,
             MIN(m.driveFileId) AS sampleDriveFileId,
@@ -262,11 +286,66 @@ interface MediaItemDao {
 
     @Query(
         """
+        SELECT * FROM media_items
+        ORDER BY rowid ASC
+        LIMIT :limit OFFSET :offset
+        """
+    )
+    suspend fun getAllItemsPage(limit: Int, offset: Int): List<MediaItemEntity>
+
+    @Query(
+        """
+        SELECT DISTINCT COALESCE(NULLIF(folderPath, ''), drivePath)
+        FROM media_items
+        WHERE (folderPath IS NOT NULL AND folderPath != '') OR drivePath != ''
+        """
+    )
+    suspend fun getAllDistinctPaths(): List<String>
+
+    @Query(
+        """
+        UPDATE media_items SET
+            folderPath = :folderPath,
+            seriesGroupName = :seriesGroupName,
+            franchiseName = :franchiseName,
+            publisher = :publisher,
+            normalizedGenre = :normalizedGenre
+        WHERE driveFileId = :driveFileId
+        """
+    )
+    suspend fun updateClassificationFields(
+        driveFileId: String,
+        folderPath: String?,
+        seriesGroupName: String,
+        franchiseName: String?,
+        publisher: String,
+        normalizedGenre: String
+    )
+
+    @Transaction
+    suspend fun updateClassificationBatch(rows: List<ClassificationUpdateRow>) {
+        rows.chunked(500).forEach { chunk ->
+            chunk.forEach { row ->
+                updateClassificationFields(
+                    driveFileId = row.driveFileId,
+                    folderPath = row.folderPath,
+                    seriesGroupName = row.seriesGroupName,
+                    franchiseName = row.franchiseName,
+                    publisher = row.publisher,
+                    normalizedGenre = row.normalizedGenre
+                )
+            }
+        }
+    }
+
+    @Query(
+        """
         UPDATE media_items SET
             displayTitle = CASE WHEN :displayTitle != '' THEN :displayTitle ELSE displayTitle END,
             authors = CASE WHEN :author != '' THEN :author ELSE authors END,
             publisher = CASE WHEN :publisher != '' THEN :publisher ELSE publisher END,
             seriesGroupName = CASE WHEN :seriesName != '' THEN :seriesName ELSE seriesGroupName END,
+            franchiseName = CASE WHEN :franchiseName IS NOT NULL AND :franchiseName != '' THEN :franchiseName ELSE franchiseName END,
             genres = CASE WHEN :genre != '' AND genres = '' THEN :genre ELSE genres END,
             normalizedGenre = CASE WHEN :genre != '' THEN :genre ELSE normalizedGenre END,
             synopsis = CASE WHEN :synopsis != '' THEN :synopsis ELSE synopsis END,
@@ -287,6 +366,7 @@ interface MediaItemDao {
         author: String,
         publisher: String,
         seriesName: String,
+        franchiseName: String?,
         genre: String,
         synopsis: String,
         pageCount: Int?,
@@ -309,6 +389,7 @@ interface MediaItemDao {
                     author = rec.author,
                     publisher = rec.publisher,
                     seriesName = rec.seriesName,
+                    franchiseName = rec.franchiseName,
                     genre = rec.genre,
                     synopsis = rec.synopsis,
                     pageCount = rec.pageCount,
@@ -334,10 +415,12 @@ interface MediaItemDao {
             parentFolderId = :parentFolderId,
             seriesId = :seriesId,
             seriesGroupName = :seriesGroupName,
+            franchiseName = COALESCE(:franchiseName, franchiseName),
             normalizedGenre = CASE WHEN metadataStatus = 'PENDING' THEN :normalizedGenre ELSE normalizedGenre END,
             publisher = CASE WHEN publisher = '' AND :publisher != '' THEN :publisher ELSE publisher END,
             rootFolderId = :rootFolderId,
             category = :category,
+            folderPath = :folderPath,
             drivePath = :drivePath,
             mimeType = :mimeType,
             extension = :extension,
@@ -354,10 +437,12 @@ interface MediaItemDao {
         parentFolderId: String,
         seriesId: String?,
         seriesGroupName: String,
+        franchiseName: String?,
         normalizedGenre: String,
         publisher: String,
         rootFolderId: String,
         category: MediaCategory,
+        folderPath: String?,
         drivePath: String,
         mimeType: String,
         extension: String,
@@ -386,8 +471,10 @@ interface MediaItemDao {
                     parentFolderId = p.parentFolderId,
                     seriesId = p.seriesId,
                     seriesGroupName = p.seriesGroupName,
+                    franchiseName = p.franchiseName,
                     normalizedGenre = p.normalizedGenre,
                     publisher = p.publisher,
+                    folderPath = p.folderPath,
                     drivePath = p.drivePath,
                     mimeType = p.mimeType,
                     extension = p.extension,
@@ -407,10 +494,12 @@ interface MediaItemDao {
                         parentFolderId = p.parentFolderId,
                         seriesId = p.seriesId,
                         seriesGroupName = p.seriesGroupName,
+                        franchiseName = p.franchiseName,
                         normalizedGenre = p.normalizedGenre,
                         publisher = p.publisher,
                         rootFolderId = p.rootFolderId,
                         category = p.category,
+                        folderPath = p.folderPath,
                         drivePath = p.drivePath,
                         mimeType = p.mimeType,
                         extension = p.extension,
@@ -730,6 +819,43 @@ interface MediaItemDao {
 
     @Query(
         """
+        SELECT normalizedGenre AS genre, COUNT(*) AS itemCount
+        FROM media_items
+        WHERE normalizedGenre != ''
+          AND (:category IS NULL OR category = :category)
+        GROUP BY normalizedGenre
+        ORDER BY itemCount DESC, normalizedGenre COLLATE NOCASE ASC
+        """
+    )
+    fun observeAvailableGenresWithCount(category: MediaCategory? = null): Flow<List<GenreCount>>
+
+    @Query(
+        """
+        SELECT publisher, COUNT(*) AS itemCount
+        FROM media_items
+        WHERE publisher != ''
+          AND (:category IS NULL OR category = :category)
+        GROUP BY publisher
+        ORDER BY itemCount DESC, publisher COLLATE NOCASE ASC
+        """
+    )
+    fun observeAvailablePublishersWithCount(category: MediaCategory? = null): Flow<List<PublisherCount>>
+
+    @Query(
+        """
+        SELECT franchiseName, COUNT(*) AS itemCount
+        FROM media_items
+        WHERE franchiseName IS NOT NULL
+          AND franchiseName != ''
+          AND (:category IS NULL OR category = :category)
+        GROUP BY franchiseName
+        ORDER BY itemCount DESC, franchiseName COLLATE NOCASE ASC
+        """
+    )
+    fun observeAvailableFranchisesWithCount(category: MediaCategory? = null): Flow<List<FranchiseCount>>
+
+    @Query(
+        """
         SELECT publisher, COUNT(*) AS itemCount
         FROM media_items
         WHERE category = 'QUADRINHOS'
@@ -778,6 +904,11 @@ interface MediaItemDao {
             filter.publisher?.takeIf { it.isNotBlank() }?.let { pub ->
                 whereClauses += "media_items.publisher = ?"
                 args += pub
+            }
+
+            filter.franchise?.takeIf { it.isNotBlank() }?.let { franchise ->
+                whereClauses += "media_items.franchiseName = ?"
+                args += franchise
             }
 
             filter.genre?.takeIf { it.isNotBlank() }?.let { genre ->
@@ -857,30 +988,19 @@ interface FolderDao {
 
     @Query(
         """
-        WITH RECURSIVE root_tree(rootId, descendantId, itemCount, depth) AS (
-            SELECT r.driveFolderId, r.driveFolderId, COALESCE(f0.itemCount, 0), 0
-            FROM root_folders r
-            LEFT JOIN folders f0 ON f0.folderId = r.driveFolderId
-            UNION ALL
-            SELECT rt.rootId, c.folderId, c.itemCount, rt.depth + 1
-            FROM root_tree rt
-            JOIN folders c ON c.parentFolderId = rt.descendantId
-            WHERE rt.depth < 32
-        ),
-        root_agg AS (
+        WITH root_agg AS (
             SELECT
                 r.driveFolderId AS folderId,
                 r.name AS name,
                 r.category AS category,
                 COALESCE((SELECT f0.fullPath FROM folders f0 WHERE f0.folderId = r.driveFolderId LIMIT 1), r.name) AS fullPath,
                 (SELECT f0.seriesId FROM folders f0 WHERE f0.folderId = r.driveFolderId LIMIT 1) AS seriesId,
-                COALESCE((SELECT f0.itemCount FROM folders f0 WHERE f0.folderId = r.driveFolderId LIMIT 1), 0) AS directItemCount,
-                COALESCE((SELECT SUM(rt.itemCount) FROM root_tree rt WHERE rt.rootId = r.driveFolderId), 0) AS totalItemCount,
+                (SELECT COUNT(*) FROM media_items m WHERE m.parentFolderId = r.driveFolderId) AS directItemCount,
+                (SELECT COUNT(*) FROM media_items m WHERE m.rootFolderId = r.driveFolderId) AS totalItemCount,
                 (SELECT COUNT(*) FROM folders sf WHERE sf.parentFolderId = r.driveFolderId) AS subfolderCount,
                 (SELECT m.driveFileId
-                 FROM root_tree rt2
-                 JOIN media_items m ON m.parentFolderId = rt2.descendantId
-                 WHERE rt2.rootId = r.driveFolderId
+                 FROM media_items m
+                 WHERE m.rootFolderId = r.driveFolderId
                    AND ((m.localCoverPath IS NOT NULL AND m.localCoverPath != '')
                      OR (m.remoteCoverUrl IS NOT NULL AND m.remoteCoverUrl != '')
                      OR (m.thumbnailLink IS NOT NULL AND m.thumbnailLink != ''))
@@ -921,12 +1041,12 @@ interface FolderDao {
 
     @Query(
         """
-        WITH RECURSIVE child_tree(ancestorId, descendantId, itemCount, depth) AS (
-            SELECT f.folderId, f.folderId, f.itemCount, 0
+        WITH RECURSIVE child_tree(ancestorId, descendantId, depth) AS (
+            SELECT f.folderId, f.folderId, 0
             FROM folders f
             WHERE f.parentFolderId = :parentFolderId
             UNION ALL
-            SELECT ct.ancestorId, c.folderId, c.itemCount, ct.depth + 1
+            SELECT ct.ancestorId, c.folderId, ct.depth + 1
             FROM child_tree ct
             JOIN folders c ON c.parentFolderId = ct.descendantId
             WHERE ct.depth < 32
@@ -940,8 +1060,11 @@ interface FolderDao {
                 f.fullPath AS fullPath,
                 f.category AS category,
                 f.seriesId AS seriesId,
-                f.itemCount AS directItemCount,
-                COALESCE((SELECT SUM(ct.itemCount) FROM child_tree ct WHERE ct.ancestorId = f.folderId), 0) AS totalItemCount,
+                (SELECT COUNT(*) FROM media_items m WHERE m.parentFolderId = f.folderId) AS directItemCount,
+                (SELECT COUNT(DISTINCT m.driveFileId)
+                 FROM child_tree ct
+                 JOIN media_items m ON m.parentFolderId = ct.descendantId
+                 WHERE ct.ancestorId = f.folderId) AS totalItemCount,
                 (SELECT COUNT(*) FROM folders sf WHERE sf.parentFolderId = f.folderId) AS subfolderCount,
                 (SELECT m.driveFileId
                  FROM child_tree ct2
@@ -1015,6 +1138,9 @@ interface FolderDao {
     )
     suspend fun reconcileMisclassifiedComicFoldersUnderComicRoots(): Int
 
+    @Query("DELETE FROM folders WHERE rootFolderId = :rootFolderId AND folderId LIKE 'synth_%'")
+    suspend fun deleteSyntheticFoldersByRoot(rootFolderId: String)
+
     @Query("DELETE FROM folders WHERE rootFolderId = :rootFolderId")
     suspend fun deleteByRootFolderId(rootFolderId: String)
 
@@ -1035,6 +1161,9 @@ interface SeriesDao {
 
     @Query("SELECT * FROM series WHERE folderId = :folderId LIMIT 1")
     suspend fun getByFolderId(folderId: String): SeriesEntity?
+
+    @Query("SELECT * FROM series WHERE metadataStatus IN ('FOUND', 'MANUAL')")
+    suspend fun getAllEnrichedSeries(): List<SeriesEntity>
 
     @Query("SELECT * FROM series WHERE LOWER(title) = LOWER(:title) AND metadataStatus IN ('FOUND', 'MANUAL') LIMIT 1")
     suspend fun findByTitleIgnoreCase(title: String): SeriesEntity?

@@ -46,6 +46,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
 import coil.size.Scale
@@ -200,17 +201,69 @@ fun EditorialCoverFallback(
 @Composable
 fun MediaGridCard(
     item: MediaItemEntity,
-    compact: Boolean,
+    compact: Boolean = false,
+    columns: Int = if (compact) 3 else 2,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val cs = MaterialTheme.colorScheme
+    val isUltraDense = columns >= 7
+    val isDense = columns >= 5
+    val isCompact = compact || columns >= 3
+
+    val cornerRadius = if (isDense) 10.dp else 12.dp
+    val badgeInset = if (isDense) 4.dp else 6.dp
+    val statusCircleSize = when {
+        isUltraDense -> 16.dp
+        isDense -> 18.dp
+        else -> 22.dp
+    }
+    val statusIconSize = when {
+        isUltraDense -> 10.dp
+        isDense -> 11.dp
+        else -> 13.dp
+    }
+    val badgeFontSize = when {
+        isUltraDense -> 8.sp
+        isDense -> 9.sp
+        else -> 10.sp
+    }
+    val titleStyle = when {
+        isUltraDense -> MaterialTheme.typography.labelSmall.copy(
+            fontSize = 10.5.sp,
+            lineHeight = 13.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        isDense -> MaterialTheme.typography.labelSmall.copy(
+            fontSize = 11.sp,
+            lineHeight = 14.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        isCompact -> MaterialTheme.typography.bodySmall.copy(
+            fontWeight = FontWeight.SemiBold
+        )
+        else -> MaterialTheme.typography.titleSmall
+    }
+    val subtitleStyle = when {
+        isUltraDense -> MaterialTheme.typography.labelSmall.copy(
+            fontSize = 9.5.sp,
+            lineHeight = 11.5.sp,
+            fontWeight = FontWeight.Normal
+        )
+        isDense -> MaterialTheme.typography.labelSmall.copy(
+            fontSize = 10.sp,
+            lineHeight = 12.sp,
+            fontWeight = FontWeight.Normal
+        )
+        else -> MaterialTheme.typography.bodySmall
+    }
+
     Card(
         modifier = modifier
             .fillMaxWidth()
             .testTag("media_grid_card_${item.driveFileId}")
             .clickable(onClick = onClick),
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(cornerRadius),
         colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
         border = BorderStroke(0.5.dp, cs.outlineVariant)
     ) {
@@ -219,7 +272,7 @@ fun MediaGridCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(2f / 3f)
-                    .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
+                    .clip(RoundedCornerShape(topStart = cornerRadius, topEnd = cornerRadius))
             ) {
                 MediaCoverImage(
                     item = item,
@@ -231,16 +284,23 @@ fun MediaGridCard(
                 if (item.extension.isNotBlank()) {
                     Surface(
                         color = cs.background.copy(alpha = 0.84f),
-                        shape = RoundedCornerShape(6.dp),
+                        shape = RoundedCornerShape(if (isDense) 4.dp else 6.dp),
                         modifier = Modifier
                             .align(Alignment.TopStart)
-                            .padding(6.dp)
+                            .padding(badgeInset)
                     ) {
                         Text(
                             text = item.extension.uppercase(Locale.ROOT),
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = badgeFontSize,
+                                lineHeight = badgeFontSize
+                            ),
                             color = cs.primary,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                            maxLines = 1,
+                            modifier = Modifier.padding(
+                                horizontal = if (isDense) 4.dp else 5.dp,
+                                vertical = if (isDense) 1.5.dp else 2.dp
+                            )
                         )
                     }
                 }
@@ -248,18 +308,18 @@ fun MediaGridCard(
                 // Top-right status badges (Favorite star + Offline downloaded)
                 if (item.isFavorite || item.isDownloaded) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(if (isDense) 2.5.dp else 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(6.dp)
+                            .padding(badgeInset)
                     ) {
                         if (item.isFavorite) {
                             Surface(
                                 color = cs.background.copy(alpha = 0.88f),
                                 shape = CircleShape,
                                 modifier = Modifier
-                                    .size(22.dp)
+                                    .size(statusCircleSize)
                                     .testTag("card_favorite_badge_${item.driveFileId}")
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
@@ -267,7 +327,7 @@ fun MediaGridCard(
                                         imageVector = Icons.Filled.Star,
                                         contentDescription = "Favorito",
                                         tint = cs.primary,
-                                        modifier = Modifier.size(13.dp)
+                                        modifier = Modifier.size(statusIconSize)
                                     )
                                 }
                             }
@@ -276,14 +336,14 @@ fun MediaGridCard(
                             Surface(
                                 color = cs.tertiaryContainer.copy(alpha = 0.94f),
                                 shape = CircleShape,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(statusCircleSize)
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
                                         imageVector = Icons.Filled.CloudDone,
                                         contentDescription = "Disponível offline",
                                         tint = cs.tertiary,
-                                        modifier = Modifier.size(13.dp)
+                                        modifier = Modifier.size(statusIconSize)
                                     )
                                 }
                             }
@@ -295,26 +355,33 @@ fun MediaGridCard(
                 item.averageRating?.takeIf { it > 0f }?.let { rating ->
                     Surface(
                         color = cs.background.copy(alpha = 0.84f),
-                        shape = RoundedCornerShape(6.dp),
+                        shape = RoundedCornerShape(if (isDense) 4.dp else 6.dp),
                         modifier = Modifier
                             .align(Alignment.BottomStart)
-                            .padding(6.dp)
+                            .padding(badgeInset)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                            modifier = Modifier.padding(
+                                horizontal = if (isDense) 4.dp else 5.dp,
+                                vertical = if (isDense) 1.5.dp else 2.dp
+                            )
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Star,
                                 contentDescription = "Avaliação",
                                 tint = cs.primary,
-                                modifier = Modifier.size(11.dp)
+                                modifier = Modifier.size(if (isDense) 9.dp else 11.dp)
                             )
                             Text(
                                 text = String.format(Locale.getDefault(), "%.1f", rating),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = cs.onSurface
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = badgeFontSize,
+                                    lineHeight = badgeFontSize
+                                ),
+                                color = cs.onSurface,
+                                maxLines = 1
                             )
                         }
                     }
@@ -323,17 +390,26 @@ fun MediaGridCard(
 
             Column(
                 modifier = Modifier.padding(
-                    horizontal = if (compact) 8.dp else 10.dp,
-                    vertical = if (compact) 7.dp else 9.dp
+                    horizontal = when {
+                        isUltraDense -> 5.dp
+                        isDense -> 6.dp
+                        isCompact -> 8.dp
+                        else -> 10.dp
+                    },
+                    vertical = when {
+                        isUltraDense -> 4.dp
+                        isDense -> 5.dp
+                        isCompact -> 7.dp
+                        else -> 9.dp
+                    }
                 ),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                verticalArrangement = Arrangement.spacedBy(if (isDense) 1.5.dp else 2.dp)
             ) {
                 Text(
                     text = item.displayTitle,
-                    style = if (compact) MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
-                    else MaterialTheme.typography.titleSmall,
+                    style = titleStyle,
                     color = cs.onSurface,
-                    maxLines = if (compact) 2 else 2,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
 
@@ -344,7 +420,7 @@ fun MediaGridCard(
                 }
                 Text(
                     text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = subtitleStyle,
                     color = cs.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis

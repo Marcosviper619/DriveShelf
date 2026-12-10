@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -71,10 +72,17 @@ import com.example.ui.components.DriveFolderPickerDialog
 import com.example.ui.components.FolderBreadcrumbsBar
 import com.example.ui.components.FolderSearchAndLayoutBar
 import com.example.ui.components.FolderSummaryCard
+import com.example.ui.components.FranchiseCollectionCard
 import com.example.ui.components.GroupedSeriesCard
 import com.example.ui.components.MediaCompactListRow
 import com.example.ui.components.MediaGridCard
+import com.example.ui.components.ShelfLayoutMenuButton
+import com.example.ui.components.rememberIsLandscape
+import com.example.ui.components.resolveAutoShelfColumns
+import com.example.ui.components.resolveShelfGridColumns
+import com.example.ui.components.shelfGridSpacingFor
 import com.example.ui.viewmodel.FoldersViewModel
+import com.example.ui.viewmodel.SeriesOrFranchiseEntry
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -90,14 +98,16 @@ fun FoldersScreen(
 ) {
     val viewMode by viewModel.viewMode.collectAsStateWithLifecycle()
     val seriesCategoryFilter by viewModel.seriesCategoryFilter.collectAsStateWithLifecycle()
+    val selectedFranchise by viewModel.selectedFranchise.collectAsStateWithLifecycle()
     val selectedSeriesGroup by viewModel.selectedSeriesGroup.collectAsStateWithLifecycle()
-    val groupedSeries by viewModel.groupedSeries.collectAsStateWithLifecycle()
+    val seriesAndFranchiseEntries by viewModel.seriesAndFranchiseEntries.collectAsStateWithLifecycle()
+    val selectedFranchiseSeries by viewModel.selectedFranchiseSeries.collectAsStateWithLifecycle()
     val breadcrumbs by viewModel.breadcrumbs.collectAsStateWithLifecycle()
     val currentFolder by viewModel.currentFolder.collectAsStateWithLifecycle()
     val childFolders by viewModel.childFolders.collectAsStateWithLifecycle()
     val rootFolders by viewModel.rootFolders.collectAsStateWithLifecycle()
     val folderSearchQuery by viewModel.folderSearchQuery.collectAsStateWithLifecycle()
-    val folderFilesViewMode by viewModel.folderFilesViewMode.collectAsStateWithLifecycle()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
     val pickerState by viewModel.pickerState.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
 
@@ -107,8 +117,10 @@ fun FoldersScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val cs = MaterialTheme.colorScheme
     val numberFmt = remember { NumberFormat.getIntegerInstance(Locale("pt", "BR")) }
+    val isLandscape = rememberIsLandscape()
+    val activeShelfViewMode = settings.viewModeForOrientation(isLandscape)
 
-    val canNavigateUp = (viewMode == FoldersViewMode.GROUPED_SERIES && selectedSeriesGroup != null) ||
+    val canNavigateUp = (viewMode == FoldersViewMode.GROUPED_SERIES && (selectedSeriesGroup != null || selectedFranchise != null)) ||
         (viewMode == FoldersViewMode.FOLDER_TREE && breadcrumbs.isNotEmpty())
 
     BackHandler(enabled = canNavigateUp) {
@@ -127,11 +139,15 @@ fun FoldersScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         containerColor = cs.background
     ) { innerPadding ->
-        Column(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
+            val autoResolvedColumns = resolveAutoShelfColumns(maxWidth)
+            val resolvedColumns = resolveShelfGridColumns(activeShelfViewMode, maxWidth)
+
+            Column(modifier = Modifier.fillMaxSize()) {
             // Header
             Row(
                 modifier = Modifier
@@ -164,8 +180,10 @@ fun FoldersScreen(
                             text = when {
                                 viewMode == FoldersViewMode.GROUPED_SERIES && selectedSeriesGroup != null ->
                                     selectedSeriesGroup!!
+                                viewMode == FoldersViewMode.GROUPED_SERIES && selectedFranchise != null ->
+                                    selectedFranchise!!
                                 viewMode == FoldersViewMode.GROUPED_SERIES ->
-                                    "Séries Agrupadas"
+                                    "Séries e Coleções"
                                 else ->
                                     currentFolder?.name ?: "Pastas do Drive"
                             },
@@ -175,10 +193,16 @@ fun FoldersScreen(
                         )
                         Text(
                             text = when {
-                                viewMode == FoldersViewMode.GROUPED_SERIES && selectedSeriesGroup != null ->
-                                    "${numberFmt.format(seriesItems.itemCount)} edições catalogadas"
+                                viewMode == FoldersViewMode.GROUPED_SERIES && selectedSeriesGroup != null -> {
+                                    val prefix = selectedFranchise?.let { "$it • " }.orEmpty()
+                                    "$prefix${numberFmt.format(seriesItems.itemCount)} edições catalogadas"
+                                }
+                                viewMode == FoldersViewMode.GROUPED_SERIES && selectedFranchise != null -> {
+                                    val totalEditions = selectedFranchiseSeries.sumOf { it.itemCount }
+                                    "${numberFmt.format(selectedFranchiseSeries.size)} séries • ${numberFmt.format(totalEditions)} edições"
+                                }
                                 viewMode == FoldersViewMode.GROUPED_SERIES ->
-                                    "${numberFmt.format(groupedSeries.size)} séries detectadas automaticamente"
+                                    "${numberFmt.format(seriesAndFranchiseEntries.size)} coleções e séries"
                                 currentFolder != null -> {
                                     val folder = currentFolder!!
                                     val totalText = "${numberFmt.format(folder.totalItemCount)} itens"
@@ -212,6 +236,14 @@ fun FoldersScreen(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Pasta Drive")
                     }
+                } else if (viewMode == FoldersViewMode.GROUPED_SERIES && selectedSeriesGroup != null) {
+                    ShelfLayoutMenuButton(
+                        currentMode = activeShelfViewMode,
+                        autoResolvedColumns = autoResolvedColumns,
+                        isLandscape = isLandscape,
+                        onSelectMode = { mode -> viewModel.setShelfViewMode(mode, isLandscape) },
+                        testTagPrefix = "series"
+                    )
                 }
             }
 
@@ -257,12 +289,15 @@ fun FoldersScreen(
                         childFolders = childFolders,
                         folderItems = folderItems,
                         folderSearchQuery = folderSearchQuery,
-                        folderFilesViewMode = folderFilesViewMode,
+                        folderFilesViewMode = activeShelfViewMode,
+                        autoResolvedColumns = autoResolvedColumns,
+                        resolvedColumns = resolvedColumns,
+                        isLandscape = isLandscape,
                         onNavigateToBreadcrumbIndex = viewModel::navigateToBreadcrumbIndex,
                         onOpenFolder = viewModel::openFolder,
                         onOpenDetails = onOpenDetails,
                         onSearchQueryChange = viewModel::setFolderSearchQuery,
-                        onSelectViewMode = viewModel::setFolderFilesViewMode,
+                        onSelectViewMode = { mode -> viewModel.setShelfViewMode(mode, isLandscape) },
                         onEnrichCurrentFolder = viewModel::enrichCurrentFolderMetadata,
                         onAddDriveFolder = viewModel::openDriveFolderPicker,
                         onVisibleItemsChanged = viewModel::onVisibleItemsChanged
@@ -288,38 +323,111 @@ fun FoldersScreen(
                             Text("Buscar metadados desta série")
                         }
 
-                        val seriesListState = rememberLazyListState()
-                        LaunchedEffect(seriesListState, seriesItems.itemCount) {
-                            snapshotFlow {
-                                seriesListState.layoutInfo.visibleItemsInfo.map { it.index }
-                            }
-                                .distinctUntilChanged()
-                                .debounce(400L)
-                                .collect { indices ->
-                                    val visible = indices.mapNotNull { idx ->
-                                        if (idx in 0 until seriesItems.itemCount) seriesItems.peek(idx) else null
-                                    }
-                                    viewModel.onVisibleItemsChanged(visible)
-                                }
-                        }
+                        if (activeShelfViewMode != LibraryViewMode.LIST) {
+                            val seriesGridState = rememberLazyGridState()
+                            val seriesGridSpacing = shelfGridSpacingFor(resolvedColumns)
 
-                        LazyColumn(
-                            state = seriesListState,
-                            contentPadding = PaddingValues(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .testTag("grouped_series_items_list")
-                        ) {
-                            items(
-                                count = seriesItems.itemCount,
-                                key = seriesItems.itemKey { "series_item_${it.driveFileId}" }
-                            ) { index ->
-                                val item = seriesItems[index]
-                                if (item != null) {
-                                    MediaCompactListRow(
-                                        item = item,
-                                        onClick = { onOpenDetails(item.driveFileId) }
+                            LaunchedEffect(selectedSeriesGroup) {
+                                seriesGridState.scrollToItem(0)
+                            }
+
+                            LaunchedEffect(seriesGridState, seriesItems.itemCount) {
+                                snapshotFlow {
+                                    seriesGridState.layoutInfo.visibleItemsInfo.map { it.index }
+                                }
+                                    .distinctUntilChanged()
+                                    .debounce(400L)
+                                    .collect { indices ->
+                                        val visible = indices.mapNotNull { idx ->
+                                            if (idx in 0 until seriesItems.itemCount) seriesItems.peek(idx) else null
+                                        }
+                                        viewModel.onVisibleItemsChanged(visible)
+                                    }
+                            }
+
+                            LazyVerticalGrid(
+                                state = seriesGridState,
+                                columns = GridCells.Fixed(resolvedColumns),
+                                contentPadding = PaddingValues(
+                                    horizontal = seriesGridSpacing.contentPaddingHorizontal,
+                                    vertical = seriesGridSpacing.contentPaddingVertical
+                                ),
+                                horizontalArrangement = Arrangement.spacedBy(seriesGridSpacing.horizontalGap),
+                                verticalArrangement = Arrangement.spacedBy(seriesGridSpacing.verticalGap),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .testTag("grouped_series_items_grid_$resolvedColumns")
+                            ) {
+                                items(
+                                    count = seriesItems.itemCount,
+                                    key = seriesItems.itemKey { "series_item_${it.driveFileId}" }
+                                ) { index ->
+                                    val item = seriesItems[index]
+                                    if (item != null) {
+                                        MediaGridCard(
+                                            item = item,
+                                            columns = resolvedColumns,
+                                            onClick = { onOpenDetails(item.driveFileId) }
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            val seriesListState = rememberLazyListState()
+                            LaunchedEffect(seriesListState, seriesItems.itemCount) {
+                                snapshotFlow {
+                                    seriesListState.layoutInfo.visibleItemsInfo.map { it.index }
+                                }
+                                    .distinctUntilChanged()
+                                    .debounce(400L)
+                                    .collect { indices ->
+                                        val visible = indices.mapNotNull { idx ->
+                                            if (idx in 0 until seriesItems.itemCount) seriesItems.peek(idx) else null
+                                        }
+                                        viewModel.onVisibleItemsChanged(visible)
+                                    }
+                            }
+
+                            LazyColumn(
+                                state = seriesListState,
+                                contentPadding = PaddingValues(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .testTag("grouped_series_items_list")
+                            ) {
+                                items(
+                                    count = seriesItems.itemCount,
+                                    key = seriesItems.itemKey { "series_item_${it.driveFileId}" }
+                                ) { index ->
+                                    val item = seriesItems[index]
+                                    if (item != null) {
+                                        MediaCompactListRow(
+                                            item = item,
+                                            onClick = { onOpenDetails(item.driveFileId) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else if (selectedFranchise != null) {
+                        if (selectedFranchiseSeries.isEmpty()) {
+                            EmptyFoldersPlaceholder(onAddDriveFolder = viewModel::openDriveFolderPicker)
+                        } else {
+                            LazyColumn(
+                                contentPadding = PaddingValues(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .testTag("franchise_series_list")
+                            ) {
+                                items(
+                                    items = selectedFranchiseSeries,
+                                    key = { "franchise_series_${it.seriesGroupName}" }
+                                ) { series ->
+                                    GroupedSeriesCard(
+                                        series = series,
+                                        onClick = { viewModel.openSeriesGroup(series.seriesGroupName) }
                                     )
                                 }
                             }
@@ -345,7 +453,7 @@ fun FoldersScreen(
                             }
                         }
 
-                        if (groupedSeries.isEmpty()) {
+                        if (seriesAndFranchiseEntries.isEmpty()) {
                             EmptyFoldersPlaceholder(onAddDriveFolder = viewModel::openDriveFolderPicker)
                         } else {
                             LazyColumn(
@@ -356,18 +464,29 @@ fun FoldersScreen(
                                     .testTag("grouped_series_list")
                             ) {
                                 items(
-                                    items = groupedSeries,
-                                    key = { "series_group_${it.seriesGroupName}" }
-                                ) { series ->
-                                    GroupedSeriesCard(
-                                        series = series,
-                                        onClick = { viewModel.openSeriesGroup(series.seriesGroupName) }
-                                    )
+                                    items = seriesAndFranchiseEntries,
+                                    key = { it.key }
+                                ) { entry ->
+                                    when (entry) {
+                                        is SeriesOrFranchiseEntry.FranchiseCollection -> {
+                                            FranchiseCollectionCard(
+                                                franchise = entry,
+                                                onClick = { viewModel.openFranchise(entry.franchiseName) }
+                                            )
+                                        }
+                                        is SeriesOrFranchiseEntry.SingleSeries -> {
+                                            GroupedSeriesCard(
+                                                series = entry.series,
+                                                onClick = { viewModel.openSeriesGroup(entry.series.seriesGroupName) }
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
+            }
             }
         }
     }
@@ -391,6 +510,9 @@ private fun DriveFolderBrowserContent(
     folderItems: LazyPagingItems<MediaItemEntity>,
     folderSearchQuery: String,
     folderFilesViewMode: LibraryViewMode,
+    autoResolvedColumns: Int,
+    resolvedColumns: Int,
+    isLandscape: Boolean,
     onNavigateToBreadcrumbIndex: (Int) -> Unit,
     onOpenFolder: (FolderSummary) -> Unit,
     onOpenDetails: (String) -> Unit,
@@ -413,6 +535,8 @@ private fun DriveFolderBrowserContent(
             searchQuery = folderSearchQuery,
             onSearchQueryChange = onSearchQueryChange,
             viewMode = folderFilesViewMode,
+            autoResolvedColumns = autoResolvedColumns,
+            isLandscape = isLandscape,
             onSelectViewMode = onSelectViewMode
         )
 
@@ -457,7 +581,7 @@ private fun DriveFolderBrowserContent(
     val filesOffset = subfolderSectionItems + if (folderItems.itemCount > 0) 1 else 0
 
     if (!isRootLevel && folderFilesViewMode != LibraryViewMode.LIST) {
-        val gridColumns = if (folderFilesViewMode == LibraryViewMode.GRID_2) 2 else 3
+        val gridSpacing = shelfGridSpacingFor(resolvedColumns)
         val gridState = rememberLazyGridState()
 
         LaunchedEffect(currentFolder?.folderId) {
@@ -485,13 +609,16 @@ private fun DriveFolderBrowserContent(
 
         LazyVerticalGrid(
             state = gridState,
-            columns = GridCells.Fixed(gridColumns),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            columns = GridCells.Fixed(resolvedColumns),
+            contentPadding = PaddingValues(
+                horizontal = gridSpacing.contentPaddingHorizontal,
+                vertical = gridSpacing.contentPaddingVertical
+            ),
+            horizontalArrangement = Arrangement.spacedBy(gridSpacing.horizontalGap),
+            verticalArrangement = Arrangement.spacedBy(gridSpacing.verticalGap),
             modifier = Modifier
                 .fillMaxSize()
-                .testTag("folder_content_grid")
+                .testTag("folder_content_grid_$resolvedColumns")
         ) {
             if (childFolders.isNotEmpty()) {
                 item(
@@ -538,7 +665,7 @@ private fun DriveFolderBrowserContent(
                     if (item != null) {
                         MediaGridCard(
                             item = item,
-                            compact = gridColumns >= 3,
+                            columns = resolvedColumns,
                             onClick = { onOpenDetails(item.driveFileId) }
                         )
                     }

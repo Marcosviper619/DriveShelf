@@ -23,6 +23,7 @@ class DriveShelfViewModelFactory(
 
             modelClass.isAssignableFrom(FoldersViewModel::class.java) -> FoldersViewModel(
                 repository = container.libraryRepository,
+                settingsRepository = container.settingsRepository,
                 viewportPrefetchManager = container.viewportPrefetchManager,
                 databaseGeneration = container.databaseGeneration
             ) as T
@@ -35,6 +36,7 @@ class DriveShelfViewModelFactory(
 
             modelClass.isAssignableFrom(DownloadsViewModel::class.java) -> DownloadsViewModel(
                 repository = container.libraryRepository,
+                settingsRepository = container.settingsRepository,
                 safStorageManager = container.safStorageManager,
                 databaseGeneration = container.databaseGeneration
             ) as T

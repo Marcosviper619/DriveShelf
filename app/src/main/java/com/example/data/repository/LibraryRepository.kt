@@ -17,6 +17,8 @@ import com.example.data.local.DriveShelfDatabase
 import com.example.data.local.SettingsRepository
 import com.example.data.local.dao.BatchEnrichmentStats
 import com.example.data.local.dao.FolderSummary
+import com.example.data.local.dao.FranchiseCount
+import com.example.data.local.dao.GenreCount
 import com.example.data.local.dao.GroupedSeriesSummary
 import com.example.data.local.dao.MediaItemDao
 import com.example.data.local.dao.PublisherCount
@@ -125,6 +127,15 @@ class LibraryRepository(
 
     fun observeAvailableGenres(category: MediaCategory? = null): Flow<List<String>> =
         db.mediaItemDao().observeAvailableGenres(category)
+
+    fun observeAvailableGenresWithCount(category: MediaCategory? = null): Flow<List<GenreCount>> =
+        db.mediaItemDao().observeAvailableGenresWithCount(category)
+
+    fun observeAvailablePublishersWithCount(category: MediaCategory? = null): Flow<List<PublisherCount>> =
+        db.mediaItemDao().observeAvailablePublishersWithCount(category)
+
+    fun observeAvailableFranchisesWithCount(category: MediaCategory? = null): Flow<List<FranchiseCount>> =
+        db.mediaItemDao().observeAvailableFranchisesWithCount(category)
 
     fun observeAvailableComicPublishers(): Flow<List<PublisherCount>> =
         db.mediaItemDao().observeAvailableComicPublishers()

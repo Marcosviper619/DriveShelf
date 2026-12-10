@@ -24,7 +24,9 @@ private val Context.settingsDataStore: DataStore<Preferences> by preferencesData
 
 data class AppSettings(
     val themeMode: AppThemeMode = AppThemeMode.DARK,
-    val libraryViewMode: LibraryViewMode = LibraryViewMode.GRID_3,
+    val libraryViewModePortrait: LibraryViewMode = LibraryViewMode.AUTO,
+    val libraryViewModeLandscape: LibraryViewMode = LibraryViewMode.AUTO,
+    val libraryViewMode: LibraryViewMode = libraryViewModePortrait,
     val downloadFolderMode: DownloadFolderMode = DownloadFolderMode.MIRROR_SUBFOLDERS,
     val wifiOnlySyncAndDownloads: Boolean = true,
     val safTreeUri: String? = null,
@@ -45,14 +47,20 @@ data class AppSettings(
     val autoCheckUpdatesOnLaunch: Boolean = true,
     val lastUpdateCheckTimestamp: Long = 0L,
     val ignoredUpdateVersionCode: Int = 0,
-    val lastSeenVersionCode: Int = 0
-)
+    val lastSeenVersionCode: Int = 0,
+    val catalogRulesVersion: Int = 0
+) {
+    fun viewModeForOrientation(isLandscape: Boolean): LibraryViewMode =
+        if (isLandscape) libraryViewModeLandscape else libraryViewModePortrait
+}
 
 class SettingsRepository(private val context: Context) {
 
     private object Keys {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val LIBRARY_VIEW_MODE = stringPreferencesKey("library_view_mode")
+        val LIBRARY_VIEW_MODE_PORTRAIT = stringPreferencesKey("library_view_mode_portrait")
+        val LIBRARY_VIEW_MODE_LANDSCAPE = stringPreferencesKey("library_view_mode_landscape")
         val DOWNLOAD_FOLDER_MODE = stringPreferencesKey("download_folder_mode")
         val WIFI_ONLY = booleanPreferencesKey("wifi_only_sync_downloads")
         val SAF_TREE_URI = stringPreferencesKey("saf_tree_uri")
@@ -78,6 +86,7 @@ class SettingsRepository(private val context: Context) {
         val LAST_UPDATE_CHECK_TS = longPreferencesKey("last_update_check_ts")
         val IGNORED_UPDATE_VERSION_CODE = intPreferencesKey("ignored_update_version_code")
         val LAST_SEEN_VERSION_CODE = intPreferencesKey("last_seen_version_code")
+        val CATALOG_RULES_VERSION = intPreferencesKey("catalog_rules_version")
     }
 
     val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
@@ -88,11 +97,21 @@ class SettingsRepository(private val context: Context) {
         } else {
             0
         }
+        val legacyMode = prefs[Keys.LIBRARY_VIEW_MODE]
+        val portraitMode = LibraryViewMode.fromStoredName(
+            prefs[Keys.LIBRARY_VIEW_MODE_PORTRAIT] ?: legacyMode,
+            default = LibraryViewMode.AUTO
+        )
+        val landscapeMode = LibraryViewMode.fromStoredName(
+            prefs[Keys.LIBRARY_VIEW_MODE_LANDSCAPE],
+            default = LibraryViewMode.AUTO
+        )
         AppSettings(
             themeMode = prefs[Keys.THEME_MODE]?.let { runCatching { AppThemeMode.valueOf(it) }.getOrNull() }
                 ?: AppThemeMode.DARK,
-            libraryViewMode = prefs[Keys.LIBRARY_VIEW_MODE]?.let { runCatching { LibraryViewMode.valueOf(it) }.getOrNull() }
-                ?: LibraryViewMode.GRID_3,
+            libraryViewModePortrait = portraitMode,
+            libraryViewModeLandscape = landscapeMode,
+            libraryViewMode = portraitMode,
             downloadFolderMode = prefs[Keys.DOWNLOAD_FOLDER_MODE]?.let { runCatching { DownloadFolderMode.valueOf(it) }.getOrNull() }
                 ?: DownloadFolderMode.MIRROR_SUBFOLDERS,
             wifiOnlySyncAndDownloads = prefs[Keys.WIFI_ONLY] ?: true,
@@ -119,7 +138,8 @@ class SettingsRepository(private val context: Context) {
             autoCheckUpdatesOnLaunch = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
             lastUpdateCheckTimestamp = prefs[Keys.LAST_UPDATE_CHECK_TS] ?: 0L,
             ignoredUpdateVersionCode = prefs[Keys.IGNORED_UPDATE_VERSION_CODE] ?: 0,
-            lastSeenVersionCode = prefs[Keys.LAST_SEEN_VERSION_CODE] ?: 0
+            lastSeenVersionCode = prefs[Keys.LAST_SEEN_VERSION_CODE] ?: 0,
+            catalogRulesVersion = prefs[Keys.CATALOG_RULES_VERSION] ?: 0
         )
     }
 
@@ -130,7 +150,18 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun setLibraryViewMode(mode: LibraryViewMode) {
-        context.settingsDataStore.edit { it[Keys.LIBRARY_VIEW_MODE] = mode.name }
+        setLibraryViewModeForOrientation(mode = mode, isLandscape = false)
+    }
+
+    suspend fun setLibraryViewModeForOrientation(mode: LibraryViewMode, isLandscape: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            if (isLandscape) {
+                prefs[Keys.LIBRARY_VIEW_MODE_LANDSCAPE] = mode.name
+            } else {
+                prefs[Keys.LIBRARY_VIEW_MODE_PORTRAIT] = mode.name
+                prefs[Keys.LIBRARY_VIEW_MODE] = mode.name
+            }
+        }
     }
 
     suspend fun setDownloadFolderMode(mode: DownloadFolderMode) {
@@ -261,5 +292,9 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setLastSeenVersionCode(versionCode: Int) {
         context.settingsDataStore.edit { it[Keys.LAST_SEEN_VERSION_CODE] = versionCode }
+    }
+
+    suspend fun setCatalogRulesVersion(version: Int) {
+        context.settingsDataStore.edit { it[Keys.CATALOG_RULES_VERSION] = version }
     }
 }

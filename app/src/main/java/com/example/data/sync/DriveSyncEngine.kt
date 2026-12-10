@@ -13,6 +13,7 @@ import com.example.data.local.entity.SeriesEntity
 import com.example.data.local.entity.SyncCheckpointEntity
 import com.example.data.remote.drive.DriveApiService
 import com.example.data.remote.drive.DriveFileDto
+import com.example.data.storage.CatalogReclassificationService
 import com.example.data.storage.MetadataCatalogManager
 import com.example.domain.model.MediaCategory
 import com.example.domain.model.MetadataStatus
@@ -20,6 +21,7 @@ import com.example.domain.model.SupportedFormats
 import com.example.domain.util.FilenameParser
 import com.example.domain.util.GenreClassifier
 import com.example.domain.util.PublisherNormalizer
+import com.example.domain.util.SeriesFranchiseResolver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -58,7 +60,8 @@ class DriveSyncEngine(
     private val mediaItemDao: MediaItemDao,
     private val checkpointDao: SyncCheckpointDao,
     private val settingsRepository: SettingsRepository,
-    private val metadataCatalogManager: MetadataCatalogManager
+    private val metadataCatalogManager: MetadataCatalogManager,
+    private val catalogReclassificationService: CatalogReclassificationService
 ) {
     companion object {
         const val MAX_PARENTS_PER_BATCH = 15
@@ -239,8 +242,9 @@ class DriveSyncEngine(
             onProgress = onProgress
         )
 
-        onProgress(SyncProgress("Atualizando contadores…", totalFoldersScanned, totalFilesIndexed))
-        mediaItemDao.recalculateFolderItemCounts()
+        onProgress(SyncProgress("Organizando gêneros, franquias e pastas…", totalFoldersScanned, totalFilesIndexed))
+        catalogReclassificationService.reclassifyAndRepairAll()
+        settingsRepository.setCatalogRulesVersion(CatalogReclassificationService.CURRENT_RULES_VERSION)
         settingsRepository.setLastSyncTimestamp(System.currentTimeMillis())
 
         return SyncSummary(
@@ -406,6 +410,10 @@ class DriveSyncEngine(
         var foldersScanned = initialFoldersScanned
         var filesIndexed = initialFilesIndexed
 
+        if (resumeCheckpoint == null) {
+            folderDao.deleteSyntheticFoldersByRoot(root.driveFolderId)
+        }
+
         // Ensure root itself exists in folders table
         val rootFolderEntity = FolderEntity(
             folderId = root.driveFolderId,
@@ -426,14 +434,17 @@ class DriveSyncEngine(
         val skipFolderPhase = resumeCheckpoint?.phase == "FILES"
         if (!skipFolderPhase) {
             val queue = ArrayDeque<String>()
+            val visitedInCurrentScan = mutableSetOf<String>()
             val restoredQueue = resumeCheckpoint?.pendingFolderQueueCsv
                 ?.split(',')
                 ?.filter { it.isNotBlank() }
                 .orEmpty()
             if (restoredQueue.isNotEmpty()) {
                 queue.addAll(restoredQueue)
+                visitedInCurrentScan.addAll(restoredQueue)
             } else {
                 queue.add(root.driveFolderId)
+                visitedInCurrentScan.add(root.driveFolderId)
             }
 
             while (queue.isNotEmpty()) {
@@ -489,7 +500,7 @@ class DriveSyncEngine(
                             category = effectiveCategory,
                             seriesId = seriesId
                         )
-                        if (!folderMap.containsKey(dto.id)) {
+                        if (visitedInCurrentScan.add(dto.id)) {
                             queue.addLast(dto.id)
                         }
                         folderMap[dto.id] = entity
@@ -671,6 +682,9 @@ class DriveSyncEngine(
             val toInsertSeries = mutableListOf<SeriesEntity>()
             val toUpsertPayloads = mutableListOf<DriveFileSyncPayload>()
 
+            val pendingFolderChanges = mutableListOf<DriveFileDto>()
+            val pendingFileChanges = mutableListOf<DriveFileDto>()
+
             for (change in response.changes) {
                 val fileId = change.fileId ?: change.file?.id ?: continue
                 val file = change.file
@@ -681,13 +695,26 @@ class DriveSyncEngine(
                     }
                     continue
                 }
-
-                val matchedParent = file.parents?.firstOrNull { folderMap.containsKey(it) }
-                    ?.let { folderMap[it] } ?: continue
-                val root = rootsById[matchedParent.rootFolderId] ?: continue
-
                 if (file.mimeType == DriveApiService.FOLDER_MIME_TYPE) {
-                    if (isIgnoredFolderName(file.name)) continue
+                    if (!isIgnoredFolderName(file.name)) {
+                        pendingFolderChanges.add(file)
+                    }
+                } else {
+                    pendingFileChanges.add(file)
+                }
+            }
+
+            // Resolve nested folder changes iteratively (fixed-point) so child folders appearing
+            // before their parent in the changes feed are never dropped.
+            var resolvedAnyFolder = true
+            while (resolvedAnyFolder && pendingFolderChanges.isNotEmpty()) {
+                resolvedAnyFolder = false
+                val iterator = pendingFolderChanges.iterator()
+                while (iterator.hasNext()) {
+                    val file = iterator.next()
+                    val matchedParent = file.parents?.firstOrNull { folderMap.containsKey(it) }
+                        ?.let { folderMap[it] } ?: continue
+                    val root = rootsById[matchedParent.rootFolderId] ?: continue
                     val fullPath = "${matchedParent.fullPath}/${file.name}"
                     val effectiveCategory = root.category
                     val seriesId = if (effectiveCategory == MediaCategory.QUADRINHOS || effectiveCategory == MediaCategory.REVISTAS) {
@@ -723,10 +750,17 @@ class DriveSyncEngine(
                             )
                         )
                     }
-                } else {
-                    toSyncPayload(file, folderMap, root)?.let { payload ->
-                        toUpsertPayloads.add(payload)
-                    }
+                    iterator.remove()
+                    resolvedAnyFolder = true
+                }
+            }
+
+            for (file in pendingFileChanges) {
+                val matchedParent = file.parents?.firstOrNull { folderMap.containsKey(it) }
+                    ?.let { folderMap[it] } ?: continue
+                val root = rootsById[matchedParent.rootFolderId] ?: continue
+                toSyncPayload(file, folderMap, root)?.let { payload ->
+                    toUpsertPayloads.add(payload)
                 }
             }
 
@@ -784,6 +818,11 @@ class DriveSyncEngine(
             parentFolderName = parentFolderName,
             grandParentFolderName = grandParentFolderName
         )
+        val hierarchy = SeriesFranchiseResolver.resolve(
+            folderPath = ancestorPath,
+            fileName = dto.name,
+            category = category
+        )
         val normalizedGenre = GenreClassifier.classifyOfflineFromFolderPath(
             ancestorFolderPath = ancestorPath,
             category = category
@@ -808,9 +847,11 @@ class DriveSyncEngine(
             rootFolderId = parentFolder?.rootFolderId ?: fallbackRoot.driveFolderId,
             parentFolderId = parentId,
             seriesId = parentFolder?.seriesId,
-            seriesGroupName = parsed.seriesGroupName,
+            seriesGroupName = hierarchy.seriesName,
+            franchiseName = hierarchy.franchiseName,
             normalizedGenre = normalizedGenre,
             publisher = offlinePublisher,
+            folderPath = hierarchy.folderPath.takeIf { it.isNotBlank() },
             drivePath = drivePath,
             mimeType = dto.mimeType.ifBlank { SupportedFormats.mimeTypeForExtension(ext) },
             extension = ext,

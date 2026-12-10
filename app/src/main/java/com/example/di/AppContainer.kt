@@ -16,6 +16,7 @@ import com.example.data.remote.metadata.ComicVineApiService
 import com.example.data.remote.metadata.GoogleBooksApiService
 import com.example.data.remote.metadata.OpenLibraryApiService
 import com.example.data.repository.LibraryRepository
+import com.example.data.storage.CatalogReclassificationService
 import com.example.data.storage.MetadataCatalogManager
 import com.example.data.storage.SafStorageManager
 import com.example.data.storage.SqliteBackupManager
@@ -134,6 +135,11 @@ class AppContainer(private val appContext: Context) {
         databaseProvider = { database }
     )
 
+    val catalogReclassificationService: CatalogReclassificationService = CatalogReclassificationService(
+        databaseProvider = { database },
+        settingsRepository = settingsRepository
+    )
+
     fun createMetadataEnricher(): MetadataEnricher = sharedMetadataEnricher
 
     fun createDriveSyncEngine(): DriveSyncEngine = DriveSyncEngine(
@@ -144,7 +150,8 @@ class AppContainer(private val appContext: Context) {
         mediaItemDao = database.mediaItemDao(),
         checkpointDao = database.syncCheckpointDao(),
         settingsRepository = settingsRepository,
-        metadataCatalogManager = metadataCatalogManager
+        metadataCatalogManager = metadataCatalogManager,
+        catalogReclassificationService = catalogReclassificationService
     )
 
     val libraryRepository: LibraryRepository = LibraryRepository(

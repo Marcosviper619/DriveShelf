@@ -2,6 +2,8 @@ package com.example.data.media
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
 import coil.ImageLoader
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
@@ -15,17 +17,24 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
 import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import kotlin.math.max
+import kotlin.math.min
 
 /**
  * Intercepts:
  * 1) HTTP 403/404 responses on expired Google Drive thumbnail URLs -> refreshes `thumbnailLink`
  *    on demand via files.get(fileId, fields="thumbnailLink") with per-file cooldown and retries once.
- * 2) HTTP errors on upgraded Google Books `zoom=0`/`zoom=2` cover URLs -> automatically falls back
- *    to `zoom=1` so covers never break on volumes lacking full-size scans.
+ * 2) HTTP errors OR HTTP 200 `"image not available"` placeholder cards from Google Books ->
+ *    tries `zoom=1` fallback when applicable, and if still a placeholder returns a synthetic 404
+ *    so Coil never caches the placeholder and `MediaCoverImage` immediately falls back to `_DriveShelf_Capas`.
  */
 class DriveThumbnailRefreshInterceptor(
     private val driveApiProvider: () -> DriveApiService,
@@ -37,6 +46,8 @@ class DriveThumbnailRefreshInterceptor(
         const val HEADER_HIGH_RES = "X-DriveShelf-HighRes"
         private const val REFRESH_MIN_INTERVAL_MS = 600L
         private const val PER_FILE_COOLDOWN_MS = 10L * 60L * 1000L // 10 minutes
+        private const val MAX_PLACEHOLDER_INSPECT_BYTES = 160L * 1024L
+        private const val MIN_VALID_COVER_BYTES = 1500
     }
 
     private val refreshMutex = Mutex()
@@ -52,17 +63,39 @@ class DriveThumbnailRefreshInterceptor(
             .removeHeader(HEADER_HIGH_RES)
             .build()
 
-        val response = chain.proceed(cleanRequest)
+        var response = chain.proceed(cleanRequest)
+        val requestUrlStr = cleanRequest.url.toString()
 
         // Google Books zoom=0 / zoom=2 automatic fallback to zoom=1 on HTTP failure
         if (!response.isSuccessful) {
-            val fallbackZoomUrl = CoverUrlOptimizer.googleBooksZoomFallback(cleanRequest.url.toString())
+            val fallbackZoomUrl = CoverUrlOptimizer.googleBooksZoomFallback(requestUrlStr)
             if (fallbackZoomUrl != null) {
                 response.close()
                 val fallbackRequest = cleanRequest.newBuilder()
                     .url(fallbackZoomUrl)
                     .build()
-                return chain.proceed(fallbackRequest)
+                response = chain.proceed(fallbackRequest)
+            }
+        }
+
+        // Google Books HTTP 200 "image not available" placeholder detection & rejection
+        if (response.isSuccessful && isGoogleBooksCoverUrl(requestUrlStr)) {
+            if (isGoogleBooksPlaceholderResponse(response)) {
+                val fallbackZoomUrl = CoverUrlOptimizer.googleBooksZoomFallback(response.request.url.toString())
+                if (fallbackZoomUrl != null) {
+                    response.close()
+                    val fallbackRequest = cleanRequest.newBuilder()
+                        .url(fallbackZoomUrl)
+                        .build()
+                    val retried = chain.proceed(fallbackRequest)
+                    if (retried.isSuccessful && !isGoogleBooksPlaceholderResponse(retried)) {
+                        return retried
+                    }
+                    retried.close()
+                    return placeholderRejectedResponse(cleanRequest)
+                }
+                response.close()
+                return placeholderRejectedResponse(cleanRequest)
             }
         }
 
@@ -109,6 +142,115 @@ class DriveThumbnailRefreshInterceptor(
         }
 
         return response
+    }
+
+    private fun isGoogleBooksCoverUrl(url: String): Boolean {
+        val lower = url.lowercase(Locale.ROOT)
+        return lower.contains("books.google.com/books/content") ||
+            lower.contains("books.googleusercontent.com")
+    }
+
+    private fun placeholderRejectedResponse(request: Request): Response {
+        return Response.Builder()
+            .request(request)
+            .protocol(Protocol.HTTP_1_1)
+            .code(404)
+            .message("Google Books placeholder rejected")
+            .body("".toResponseBody(null))
+            .build()
+    }
+
+    /**
+     * Detects Google Books' HTTP 200 "image not available" placeholder card without consuming the
+     * underlying response body:
+     * - Redirect URL containing `no_cover` / `not_available`
+     * - Suspiciously tiny payload (< 1,500 bytes)
+     * - Monochromatic light-gray card fingerprint (uniform light-gray border RGB 214..248 +
+     *   >= 97% grayscale pixels + >= 72% light-gray background).
+     */
+    private fun isGoogleBooksPlaceholderResponse(response: Response): Boolean {
+        val finalUrl = response.request.url.toString().lowercase(Locale.ROOT)
+        if (finalUrl.contains("no_cover") ||
+            finalUrl.contains("not_available") ||
+            finalUrl.contains("image_not_available")
+        ) {
+            return true
+        }
+
+        val declaredLength = response.body?.contentLength() ?: -1L
+        if (declaredLength in 1L until MIN_VALID_COVER_BYTES.toLong()) {
+            return true
+        }
+
+        return runCatching {
+            val peeked = response.peekBody(MAX_PLACEHOLDER_INSPECT_BYTES).bytes()
+            if (peeked.size < MIN_VALID_COVER_BYTES) return@runCatching true
+
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = 4
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val bitmap = BitmapFactory.decodeByteArray(peeked, 0, peeked.size, opts)
+                ?: return@runCatching false
+            try {
+                isLightGrayMonochromePlaceholderBitmap(bitmap)
+            } finally {
+                bitmap.recycle()
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun isLightGrayMonochromePlaceholderBitmap(bitmap: Bitmap): Boolean {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w < 8 || h < 8) return true
+
+        val stepX = max(1, w / 16)
+        val stepY = max(1, h / 20)
+
+        var totalSamples = 0
+        var grayscaleSamples = 0
+        var lightGrayBgSamples = 0
+        var borderSamples = 0
+        var borderLightGraySamples = 0
+
+        var y = 0
+        while (y < h) {
+            val isBorderY = y == 0 || y >= h - stepY
+            var x = 0
+            while (x < w) {
+                val isBorder = isBorderY || x == 0 || x >= w - stepX
+                val pixel = bitmap.getPixel(x, y)
+                val r = Color.red(pixel)
+                val g = Color.green(pixel)
+                val b = Color.blue(pixel)
+                val maxC = max(r, max(g, b))
+                val minC = min(r, min(g, b))
+                val chroma = maxC - minC
+                val isGray = chroma <= 14
+                val isLightGrayCardBg = isGray && r in 212..247 && g in 212..247 && b in 212..247
+
+                totalSamples++
+                if (isGray) grayscaleSamples++
+                if (isLightGrayCardBg) lightGrayBgSamples++
+
+                if (isBorder) {
+                    borderSamples++
+                    if (isLightGrayCardBg) borderLightGraySamples++
+                }
+                x += stepX
+            }
+            y += stepY
+        }
+
+        if (totalSamples == 0 || borderSamples == 0) return false
+        val grayscaleRatio = grayscaleSamples.toFloat() / totalSamples.toFloat()
+        val lightGrayRatio = lightGrayBgSamples.toFloat() / totalSamples.toFloat()
+        val borderLightGrayRatio = borderLightGraySamples.toFloat() / borderSamples.toFloat()
+
+        return grayscaleRatio >= 0.97f &&
+            borderLightGrayRatio >= 0.90f &&
+            lightGrayRatio >= 0.72f
     }
 }
 

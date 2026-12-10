@@ -23,15 +23,33 @@ enum class MetadataStatus(val displayName: String) {
     }
 }
 
-enum class LibraryViewMode(val displayName: String) {
-    GRID_3("Grade 3 colunas"),
-    GRID_2("Grade 2 colunas"),
-    LIST("Lista compacta");
+enum class LibraryViewMode(
+    val displayName: String,
+    val shortLabel: String,
+    val fixedColumns: Int? = null
+) {
+    AUTO("Automático (Recomendado)", "Auto", null),
+    LIST("Lista", "Lista", null),
+    GRID_2("2 colunas", "2 col.", 2),
+    GRID_3("3 colunas", "3 col.", 3),
+    GRID_4("4 colunas", "4 col.", 4),
+    GRID_5("5 colunas", "5 col.", 5),
+    GRID_6("6 colunas", "6 col.", 6),
+    GRID_7("7 colunas", "7 col.", 7),
+    GRID_8("8 colunas", "8 col.", 8);
 
-    fun next(): LibraryViewMode = when (this) {
-        GRID_3 -> GRID_2
-        GRID_2 -> LIST
-        LIST -> GRID_3
+    val isGrid: Boolean
+        get() = this != LIST
+
+    companion object {
+        val fixedGridModes: List<LibraryViewMode> = listOf(
+            GRID_2, GRID_3, GRID_4, GRID_5, GRID_6, GRID_7, GRID_8
+        )
+
+        fun fromStoredName(raw: String?, default: LibraryViewMode = AUTO): LibraryViewMode {
+            if (raw.isNullOrBlank()) return default
+            return entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: default
+        }
     }
 }
 
@@ -64,7 +82,7 @@ enum class SortOption(val displayName: String) {
 
 enum class FoldersViewMode(val displayName: String) {
     FOLDER_TREE("Pastas do Drive"),
-    GROUPED_SERIES("Séries Agrupadas")
+    GROUPED_SERIES("Séries e Coleções")
 }
 
 data class LibraryFilterState(
@@ -72,6 +90,7 @@ data class LibraryFilterState(
     val category: MediaCategory? = null,
     val publisher: String? = null,
     val genre: String? = null,
+    val franchise: String? = null,
     val format: String? = null,
     val downloadedOnly: Boolean = false,
     val metadataStatus: MetadataStatus? = null,
@@ -82,6 +101,7 @@ data class LibraryFilterState(
         get() = listOf(
             publisher != null,
             genre != null,
+            franchise != null,
             format != null,
             downloadedOnly,
             metadataStatus != null,

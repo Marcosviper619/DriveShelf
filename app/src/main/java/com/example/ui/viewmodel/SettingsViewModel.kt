@@ -282,6 +282,12 @@ class SettingsViewModel(
         viewModelScope.launch { settingsRepository.setLibraryViewMode(mode) }
     }
 
+    fun setLibraryViewModeForOrientation(mode: LibraryViewMode, isLandscape: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setLibraryViewModeForOrientation(mode = mode, isLandscape = isLandscape)
+        }
+    }
+
     fun setDownloadFolderMode(mode: DownloadFolderMode) {
         viewModelScope.launch { settingsRepository.setDownloadFolderMode(mode) }
     }

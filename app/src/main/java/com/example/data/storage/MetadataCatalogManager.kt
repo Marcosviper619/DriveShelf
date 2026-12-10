@@ -185,6 +185,7 @@ class MetadataCatalogManager(
         var author = ""
         var publisher = ""
         var seriesName = ""
+        var franchiseName: String? = null
         var genre = ""
         var synopsis = ""
         var pageCount: Int? = null
@@ -206,6 +207,7 @@ class MetadataCatalogManager(
                 "author", "authors" -> author = reader.nextString().trim()
                 "publisher" -> publisher = PublisherNormalizer.normalize(reader.nextString())
                 "seriesName", "seriesGroupName" -> seriesName = reader.nextString().trim()
+                "franchiseName" -> franchiseName = reader.nextString().trim().takeIf { it.isNotBlank() }
                 "genre", "normalizedGenre" -> genre = reader.nextString().trim()
                 "synopsis" -> synopsis = reader.nextString().trim()
                 "pageCount" -> pageCount = runCatching { reader.nextInt() }.getOrNull()?.takeIf { it > 0 }
@@ -232,6 +234,7 @@ class MetadataCatalogManager(
             author = author,
             publisher = publisher,
             seriesName = seriesName,
+            franchiseName = franchiseName,
             genre = genre,
             synopsis = synopsis,
             pageCount = pageCount,
@@ -274,6 +277,11 @@ class MetadataCatalogManager(
                         writer.name("author").value(item.authors)
                         writer.name("publisher").value(PublisherNormalizer.normalize(item.publisher))
                         writer.name("seriesName").value(item.seriesGroupName)
+                        if (!item.franchiseName.isNullOrBlank()) {
+                            writer.name("franchiseName").value(item.franchiseName)
+                        } else {
+                            writer.name("franchiseName").nullValue()
+                        }
                         writer.name("genre").value(item.normalizedGenre.ifBlank { item.genres })
                         writer.name("synopsis").value(item.synopsis)
                         val validPages = item.pageCount?.takeIf { it > 0 }

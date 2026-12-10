@@ -5,9 +5,9 @@ import java.util.Locale
 
 /**
  * Normalizes comic/book publisher names to avoid duplicates across Comic Vine, Google Books,
- * imported catalogs, and offline parent-folder fallback.
+ * imported catalogs, and offline folder-tree fallback.
  *
- * IMPORTANT: [inferFromFolderPath] inspects ONLY ancestor folder segments — NEVER filenames/titles.
+ * IMPORTANT: [inferFromFolderPath] inspects ALL ancestor folder segments — NEVER filenames/titles.
  */
 object PublisherNormalizer {
 
@@ -21,7 +21,8 @@ object PublisherNormalizer {
             canonical = "Marvel",
             exactKeys = setOf(
                 "marvel", "marvel comics", "marvel worldwide", "marvel entertainment",
-                "marvel universe", "marvel press", "marvel uk", "timely comics", "atlas comics"
+                "marvel universe", "marvel press", "marvel uk", "marvel knights",
+                "timely comics", "atlas comics"
             )
         ),
         PublisherAlias(
@@ -117,8 +118,20 @@ object PublisherNormalizer {
             exactKeys = setOf("mythos", "mythos editora")
         ),
         PublisherAlias(
-            canonical = "Abril",
-            exactKeys = setOf("abril", "editora abril", "abril jovem")
+            canonical = "Editora Abril",
+            exactKeys = setOf("abril", "editora abril", "abril jovem", "ed abril")
+        ),
+        PublisherAlias(
+            canonical = "Ebal",
+            exactKeys = setOf("ebal", "editora brasil-america", "editora brasil america")
+        ),
+        PublisherAlias(
+            canonical = "Editoras Brasileiras",
+            exactKeys = setOf("editoras brasileiras", "editora brasileira", "quadrinhos brasileiros", "nacionais")
+        ),
+        PublisherAlias(
+            canonical = "MAD",
+            exactKeys = setOf("mad", "revista mad", "mad magazine", "ec comics")
         ),
         PublisherAlias(
             canonical = "Pipoca & Nanquim",
@@ -179,12 +192,11 @@ object PublisherNormalizer {
     }
 
     /**
-     * Known folder-level publisher names used strictly for offline fallback
-     * when a parent folder matches directly (never inspecting filenames).
+     * Pass 1: Direct explicit publisher folder matches (checked across all segments).
      */
-    private val FOLDER_MATCH_RULES: List<Pair<Regex, String>> = listOf(
-        Regex("""(^|\s)marvel(\s+comics)?($|\s)""") to "Marvel",
-        Regex("""(^|\s)dc(\s+comics)?($|\s)""") to "DC Comics",
+    private val DIRECT_FOLDER_PUBLISHER_RULES: List<Pair<Regex, String>> = listOf(
+        Regex("""(^|\s)marvel(\s+comics|\s+knights)?($|\s)""") to "Marvel",
+        Regex("""(^|\s)dc(\s+comics|\s+universe|\s+black\s+label)?($|\s)""") to "DC Comics",
         Regex("""(^|\s)vertigo(\s+comics)?($|\s)""") to "Vertigo",
         Regex("""(^|\s)image(\s+comics)?($|\s)""") to "Image",
         Regex("""(^|\s)dark\s+horse(\s+comics)?($|\s)""") to "Dark Horse",
@@ -199,11 +211,30 @@ object PublisherNormalizer {
         Regex("""(^|\s)top\s+cow($|\s)""") to "Top Cow",
         Regex("""(^|\s)panini(\s+comics|\s+brasil)?($|\s)""") to "Panini",
         Regex("""(^|\s)mythos(\s+editora)?($|\s)""") to "Mythos",
-        Regex("""(^|\s)editora\s+abril($|\s)""") to "Abril",
+        Regex("""(^|\s)(editora\s+abril|abril\s+jovem|ed\s+abril)($|\s)""") to "Editora Abril",
+        Regex("""(^|\s)ebal($|\s)""") to "Ebal",
+        Regex("""(^|\s)editoras?\s+brasileiras?($|\s)""") to "Editoras Brasileiras",
+        Regex("""(^|\s)(revista\s+)?mad(\s+magazine)?($|\s)""") to "MAD",
         Regex("""(^|\s)pipoca\s+(&|e)\s+nanquim($|\s)""") to "Pipoca & Nanquim",
         Regex("""(^|\s)jbc($|\s)""") to "JBC",
         Regex("""(^|\s)newpop($|\s)""") to "NewPOP",
         Regex("""(^|\s)devir($|\s)""") to "Devir"
+    )
+
+    /**
+     * Pass 2: Exclusive franchise/character folder names that unambiguously identify a publisher
+     * when no explicit publisher folder exists in the path (e.g., `Todos quadrinhos SPIDERMAN`,
+     * `Zagor`, `Tex`, `Tio Patinhas`).
+     */
+    private val EXCLUSIVE_FRANCHISE_PUBLISHER_RULES: List<Pair<Regex, String>> = listOf(
+        Regex("""(^|\s)(spider\s*man|spiderman|homem\s+aranha|x\s+men|wolverine|vingadores|avengers|quarteto\s+fantastico|fantastic\s+four|doutor\s+estranho|doctor\s+strange|demolidor|daredevil|justiceiro|punisher|homem\s+de\s+ferro|iron\s+man|capitao\s+america|captain\s+america|hulk|thor|deadpool|os\s+supremos|novos\s+mutantes|mestre\s+do\s+kung\s+fu)($|\s)""") to "Marvel",
+        Regex("""(^|\s)(batman|detective\s+comics|superman|super\s+homem|liga\s+da\s+justica|justice\s+league|mulher\s+maravilha|wonder\s+woman|lanterna\s+verde|green\s+lantern|sandman|watchmen)($|\s)""") to "DC Comics",
+        Regex("""(^|\s)(zagor|tex(\s+willer)?|dylan\s+dog|ken\s+parker|nathan\s+never|magico\s+vento|martin\s+mystere|mister\s+no)($|\s)""") to "Bonelli",
+        Regex("""(^|\s)(tio\s+patinhas|pato\s+donald|superpato|ze\s+carioca|mickey|pateta|margarida)($|\s)""") to "Disney",
+        Regex("""(^|\s)(chico\s+bento|bidu|piteco|cebolinha|cascao|magali)($|\s)""") to "Turma da Mônica",
+        Regex("""(^|\s)(spawn|invencivel|invincible|walking\s+dead|saga)($|\s)""") to "Image",
+        Regex("""(^|\s)(hellboy|sin\s+city)($|\s)""") to "Dark Horse",
+        Regex("""(^|\s)(the\s+boys|red\s+sonja|vampirella)($|\s)""") to "Dynamite"
     )
 
     private val LEADING_INDEX_REGEX = Regex("""^\d+\s*[-_.]\s*""")
@@ -227,33 +258,45 @@ object PublisherNormalizer {
     }
 
     /**
-     * Offline fallback: infers publisher ONLY when an ancestor folder name directly matches
-     * a known comic publisher (e.g., `Revistas e Quadrinhos/Marvel/Homem-Aranha`).
-     * Never inspects filenames or titles.
+     * Offline fallback: inspects ALL segments of [ancestorFolderPath] (never filenames/titles)
+     * in two passes:
+     * 1) Explicit publisher folder names (Marvel, DC, Disney, Panini, Editora Abril, Ebal,
+     *    Dynamite, Image, Dark Horse, Bonelli, Editoras Brasileiras, MAD, etc.).
+     * 2) Exclusive franchise folders (e.g., `Todos quadrinhos SPIDERMAN` -> Marvel, `Zagor`/`Tex` -> Bonelli).
      */
     fun inferFromFolderPath(ancestorFolderPath: String): String {
         if (ancestorFolderPath.isBlank()) return ""
-        val segments = ancestorFolderPath.split('/')
-            .map { it.trim() }
+        val cleanedSegments = ancestorFolderPath.split('/')
+            .map { rawSegment ->
+                foldAccents(rawSegment)
+                    .replace(LEADING_INDEX_REGEX, "")
+                    .replace('_', ' ')
+                    .replace('-', ' ')
+                    .replace('.', ' ')
+                    .replace(MULTI_SPACE_REGEX, " ")
+                    .trim()
+            }
             .filter { it.isNotBlank() }
-            .asReversed()
 
-        for (rawSegment in segments) {
-            val cleaned = foldAccents(rawSegment)
-                .replace(LEADING_INDEX_REGEX, "")
-                .replace('_', ' ')
-                .replace('-', ' ')
-                .replace(MULTI_SPACE_REGEX, " ")
-                .trim()
-            if (cleaned.isBlank()) continue
-
+        // Pass 1: Explicit publisher segments (check closest-to-leaf first so e.g. Marvel inside Panini/Abril resolves accurately)
+        for (cleaned in cleanedSegments.asReversed()) {
             EXACT_LOOKUP[cleaned]?.let { return it }
-            for ((regex, canonical) in FOLDER_MATCH_RULES) {
+            for ((regex, canonical) in DIRECT_FOLDER_PUBLISHER_RULES) {
                 if (regex.containsMatchIn(cleaned)) {
                     return canonical
                 }
             }
         }
+
+        // Pass 2: Exclusive character/franchise folders (e.g. SPIDERMAN -> Marvel, Zagor/Tex -> Bonelli)
+        for (cleaned in cleanedSegments.asReversed()) {
+            for ((regex, canonical) in EXCLUSIVE_FRANCHISE_PUBLISHER_RULES) {
+                if (regex.containsMatchIn(cleaned)) {
+                    return canonical
+                }
+            }
+        }
+
         return ""
     }
 

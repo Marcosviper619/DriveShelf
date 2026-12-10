@@ -23,11 +23,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CollectionsBookmark
 import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
@@ -63,6 +61,7 @@ import com.example.data.local.dao.GroupedSeriesSummary
 import com.example.data.media.DriveThumbnailRefreshInterceptor
 import com.example.domain.model.LibraryViewMode
 import com.example.domain.util.CoverUrlOptimizer
+import com.example.ui.viewmodel.SeriesOrFranchiseEntry
 import java.text.NumberFormat
 import java.util.Locale
 
@@ -142,11 +141,12 @@ fun FolderSearchAndLayoutBar(
     searchQuery: String,
     onSearchQueryChange: (String) -> Unit,
     viewMode: LibraryViewMode,
+    autoResolvedColumns: Int,
+    isLandscape: Boolean,
     onSelectViewMode: (LibraryViewMode) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val cs = MaterialTheme.colorScheme
-    val isGrid = viewMode != LibraryViewMode.LIST
 
     Row(
         modifier = modifier
@@ -205,28 +205,13 @@ fun FolderSearchAndLayoutBar(
             color = cs.surfaceContainer,
             border = BorderStroke(0.5.dp, cs.outlineVariant)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(
-                    onClick = { onSelectViewMode(LibraryViewMode.GRID_3) },
-                    modifier = Modifier.testTag("folder_view_grid_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.GridView,
-                        contentDescription = "Visualizar em grade",
-                        tint = if (isGrid) cs.primary else cs.onSurfaceVariant
-                    )
-                }
-                IconButton(
-                    onClick = { onSelectViewMode(LibraryViewMode.LIST) },
-                    modifier = Modifier.testTag("folder_view_list_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ViewList,
-                        contentDescription = "Visualizar em lista",
-                        tint = if (!isGrid) cs.primary else cs.onSurfaceVariant
-                    )
-                }
-            }
+            ShelfLayoutMenuButton(
+                currentMode = viewMode,
+                autoResolvedColumns = autoResolvedColumns,
+                isLandscape = isLandscape,
+                onSelectMode = onSelectViewMode,
+                testTagPrefix = "folder"
+            )
         }
     }
 }
@@ -588,3 +573,177 @@ fun GroupedSeriesCard(
         }
     }
 }
+
+@Composable
+fun FranchiseCollectionCard(
+    franchise: SeriesOrFranchiseEntry.FranchiseCollection,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val cs = MaterialTheme.colorScheme
+    val context = LocalContext.current
+    val numberFmt = remember { NumberFormat.getIntegerInstance(Locale("pt", "BR")) }
+
+    val coverCandidates = remember(
+        franchise.category,
+        franchise.sampleRemoteCoverUrl,
+        franchise.sampleThumbnailLink,
+        franchise.sampleLocalCoverPath
+    ) {
+        CoverUrlOptimizer.resolveCoverCandidates(
+            category = franchise.category,
+            remoteCoverUrl = franchise.sampleRemoteCoverUrl,
+            thumbnailLink = franchise.sampleThumbnailLink,
+            localCoverPath = franchise.sampleLocalCoverPath,
+            highRes = false
+        )
+    }
+    var candidateIndex by remember(coverCandidates) { mutableIntStateOf(0) }
+    val coverModel = coverCandidates.getOrNull(candidateIndex)
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("franchise_card_${franchise.franchiseName}")
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(14.dp),
+        color = cs.surfaceContainerHigh,
+        border = BorderStroke(1.dp, cs.primary.copy(alpha = 0.35f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(56.dp)
+                    .height(80.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(cs.surfaceContainerHighest),
+                contentAlignment = Alignment.Center
+            ) {
+                if (coverModel != null) {
+                    val request = remember(coverModel, franchise.sampleDriveFileId) {
+                        val builder = ImageRequest.Builder(context)
+                            .data(coverModel)
+                            .crossfade(160)
+                            .scale(Scale.FILL)
+                            .size(Size(220, 320))
+                            .bitmapConfig(Bitmap.Config.RGB_565)
+                        if (coverModel is String) {
+                            builder.addHeader(
+                                DriveThumbnailRefreshInterceptor.HEADER_DRIVE_FILE_ID,
+                                franchise.sampleDriveFileId
+                            )
+                        }
+                        builder.build()
+                    }
+                    SubcomposeAsyncImage(
+                        model = request,
+                        contentDescription = "Capa da coleção ${franchise.franchiseName}",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                        onError = {
+                            if (candidateIndex + 1 < coverCandidates.size) {
+                                candidateIndex += 1
+                            }
+                        },
+                        loading = {
+                            Icon(
+                                imageVector = Icons.Filled.CollectionsBookmark,
+                                contentDescription = null,
+                                tint = cs.primary.copy(alpha = 0.7f),
+                                modifier = Modifier.size(26.dp)
+                            )
+                        },
+                        error = {
+                            Icon(
+                                imageVector = Icons.Filled.CollectionsBookmark,
+                                contentDescription = null,
+                                tint = cs.primary.copy(alpha = 0.7f),
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Filled.CollectionsBookmark,
+                        contentDescription = null,
+                        tint = cs.primary,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+
+                // Collection badge overlay
+                Surface(
+                    color = cs.primary,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(3.dp)
+                        .size(20.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.CollectionsBookmark,
+                            contentDescription = null,
+                            tint = cs.onPrimary,
+                            modifier = Modifier.size(12.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = franchise.franchiseName,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = cs.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(5.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        color = cs.primaryContainer,
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Text(
+                            text = "${numberFmt.format(franchise.seriesList.size)} séries",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                    Surface(
+                        color = cs.secondaryContainer.copy(alpha = 0.7f),
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Text(
+                            text = "${numberFmt.format(franchise.totalItemCount)} edições",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = "Abrir coleção ${franchise.franchiseName}",
+                tint = cs.primary
+            )
+        }
+    }
+}
+

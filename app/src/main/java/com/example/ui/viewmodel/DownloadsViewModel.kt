@@ -6,10 +6,13 @@ import androidx.lifecycle.viewModelScope
 import androidx.paging.PagingData
 import androidx.paging.cachedIn
 import androidx.work.WorkInfo
+import com.example.data.local.AppSettings
+import com.example.data.local.SettingsRepository
 import com.example.data.local.entity.MediaItemEntity
 import com.example.data.repository.LibraryRepository
 import com.example.data.storage.SafStorageManager
 import com.example.domain.model.LibraryStats
+import com.example.domain.model.LibraryViewMode
 import com.example.workers.DownloadWorker
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -29,9 +32,13 @@ data class ActiveDownloadItem(
 @OptIn(ExperimentalCoroutinesApi::class)
 class DownloadsViewModel(
     private val repository: LibraryRepository,
+    private val settingsRepository: SettingsRepository,
     private val safStorageManager: SafStorageManager,
     databaseGeneration: StateFlow<Int>
 ) : ViewModel() {
+
+    val settings: StateFlow<AppSettings> = settingsRepository.settingsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettings())
 
     val downloadedItems: Flow<PagingData<MediaItemEntity>> = databaseGeneration
         .flatMapLatest { repository.observeDownloadedPaged() }
@@ -68,5 +75,11 @@ class DownloadsViewModel(
 
     fun cancelDownload(driveFileId: String) {
         repository.cancelDownload(driveFileId)
+    }
+
+    fun setViewMode(mode: LibraryViewMode, isLandscape: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setLibraryViewModeForOrientation(mode = mode, isLandscape = isLandscape)
+        }
     }
 }

@@ -7,6 +7,8 @@ import androidx.paging.cachedIn
 import androidx.work.WorkInfo
 import com.example.data.local.AppSettings
 import com.example.data.local.SettingsRepository
+import com.example.data.local.dao.FranchiseCount
+import com.example.data.local.dao.GenreCount
 import com.example.data.local.dao.PublisherCount
 import com.example.data.local.entity.MediaItemEntity
 import com.example.data.metadata.ViewportPrefetchManager
@@ -81,6 +83,27 @@ class LibraryViewModel(
         .flatMapLatest { category -> repository.observeAvailableGenres(category) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val availableGenresWithCount: StateFlow<List<GenreCount>> = combine(
+        databaseGeneration,
+        _filterState.map { it.category }.distinctUntilChanged()
+    ) { _, category -> category }
+        .flatMapLatest { category -> repository.observeAvailableGenresWithCount(category) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val availablePublishersWithCount: StateFlow<List<PublisherCount>> = combine(
+        databaseGeneration,
+        _filterState.map { it.category }.distinctUntilChanged()
+    ) { _, category -> category }
+        .flatMapLatest { category -> repository.observeAvailablePublishersWithCount(category) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val availableFranchisesWithCount: StateFlow<List<FranchiseCount>> = combine(
+        databaseGeneration,
+        _filterState.map { it.category }.distinctUntilChanged()
+    ) { _, category -> category }
+        .flatMapLatest { category -> repository.observeAvailableFranchisesWithCount(category) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val availableComicPublishers: StateFlow<List<PublisherCount>> = databaseGeneration
         .flatMapLatest { repository.observeAvailableComicPublishers() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -151,12 +174,13 @@ class LibraryViewModel(
 
     fun selectCategory(category: MediaCategory?) {
         _filterState.update { current ->
-            val keepPublisher = category == MediaCategory.QUADRINHOS
+            val keepPublisher = category == null || category == MediaCategory.QUADRINHOS
             val categoryChanged = current.category != category
             current.copy(
                 category = category,
                 publisher = if (keepPublisher) current.publisher else null,
-                genre = if (categoryChanged) null else current.genre
+                genre = if (categoryChanged) null else current.genre,
+                franchise = if (categoryChanged) null else current.franchise
             )
         }
     }
@@ -167,6 +191,30 @@ class LibraryViewModel(
 
     fun selectGenre(genre: String?) {
         _filterState.update { it.copy(genre = if (it.genre == genre) null else genre) }
+    }
+
+    fun selectFranchise(franchise: String?) {
+        _filterState.update { it.copy(franchise = if (it.franchise == franchise) null else franchise) }
+    }
+
+    fun selectFormat(format: String?) {
+        _filterState.update { it.copy(format = if (it.format == format) null else format) }
+    }
+
+    fun selectMetadataStatus(status: MetadataStatus?) {
+        _filterState.update { it.copy(metadataStatus = if (it.metadataStatus == status) null else status) }
+    }
+
+    fun setMinRating(minRating: Float) {
+        _filterState.update { it.copy(minRating = minRating) }
+    }
+
+    fun setDownloadedOnly(downloadedOnly: Boolean) {
+        _filterState.update { it.copy(downloadedOnly = downloadedOnly) }
+    }
+
+    fun setSortOption(sortOption: SortOption) {
+        _filterState.update { it.copy(sortOption = sortOption) }
     }
 
     fun onVisibleItemsChanged(visibleItems: List<MediaItemEntity>) {
@@ -180,11 +228,13 @@ class LibraryViewModel(
         metadataStatus: MetadataStatus?,
         minRating: Float,
         sortOption: SortOption,
-        publisher: String? = _filterState.value.publisher
+        publisher: String? = _filterState.value.publisher,
+        franchise: String? = _filterState.value.franchise
     ) {
         _filterState.update {
             it.copy(
                 publisher = publisher,
+                franchise = franchise,
                 genre = genre,
                 format = format,
                 downloadedOnly = downloadedOnly,
@@ -201,16 +251,9 @@ class LibraryViewModel(
         }
     }
 
-    fun setViewMode(mode: LibraryViewMode) {
+    fun setViewMode(mode: LibraryViewMode, isLandscape: Boolean) {
         viewModelScope.launch {
-            settingsRepository.setLibraryViewMode(mode)
-        }
-    }
-
-    fun cycleViewMode() {
-        viewModelScope.launch {
-            val next = settings.value.libraryViewMode.next()
-            settingsRepository.setLibraryViewMode(next)
+            settingsRepository.setLibraryViewModeForOrientation(mode = mode, isLandscape = isLandscape)
         }
     }
 

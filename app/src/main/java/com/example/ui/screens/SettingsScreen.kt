@@ -463,22 +463,38 @@ fun SettingsScreen(
                         }
                     }
 
-                    Text("Visualização padrão da Biblioteca", style = MaterialTheme.typography.labelLarge)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        LibraryViewMode.entries.forEach { mode ->
+                    Text("Layout da estante — Retrato", style = MaterialTheme.typography.labelLarge)
+                    androidx.compose.foundation.lazy.LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        items(LibraryViewMode.entries.size) { index ->
+                            val mode = LibraryViewMode.entries[index]
                             FilterChip(
-                                selected = settings.libraryViewMode == mode,
-                                onClick = { viewModel.setLibraryViewMode(mode) },
-                                label = {
-                                    Text(
-                                        when (mode) {
-                                            LibraryViewMode.GRID_3 -> "Grade 3x"
-                                            LibraryViewMode.GRID_2 -> "Grade 2x"
-                                            LibraryViewMode.LIST -> "Lista"
-                                        }
-                                    )
+                                selected = settings.libraryViewModePortrait == mode,
+                                onClick = {
+                                    viewModel.setLibraryViewModeForOrientation(mode, isLandscape = false)
                                 },
-                                modifier = Modifier.testTag("settings_view_${mode.name.lowercase()}")
+                                label = { Text(mode.shortLabel) },
+                                modifier = Modifier.testTag("settings_view_portrait_${mode.name.lowercase()}")
+                            )
+                        }
+                    }
+
+                    Text("Layout da estante — Paisagem", style = MaterialTheme.typography.labelLarge)
+                    androidx.compose.foundation.lazy.LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        items(LibraryViewMode.entries.size) { index ->
+                            val mode = LibraryViewMode.entries[index]
+                            FilterChip(
+                                selected = settings.libraryViewModeLandscape == mode,
+                                onClick = {
+                                    viewModel.setLibraryViewModeForOrientation(mode, isLandscape = true)
+                                },
+                                label = { Text(mode.shortLabel) },
+                                modifier = Modifier.testTag("settings_view_landscape_${mode.name.lowercase()}")
                             )
                         }
                     }
