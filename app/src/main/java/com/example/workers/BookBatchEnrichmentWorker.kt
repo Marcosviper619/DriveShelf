@@ -39,6 +39,16 @@ class BookBatchEnrichmentWorker(
 ) : CoroutineWorker(appContext, workerParams) {
 
     override suspend fun doWork(): Result {
+        val initialSnap = settingsRepository.getSnapshot()
+        if (initialSnap.liteModeEnabled) {
+            return Result.success(
+                workDataOf(
+                    OUTPUT_PROCESSED_RUN to 0,
+                    OUTPUT_RESCHEDULED to false,
+                    OUTPUT_NOTE to "Enriquecimento automático pausado pelo Modo Lite."
+                )
+            )
+        }
         settingsRepository.setBookBatchPaused(false)
 
         var processedInRun = 0
@@ -47,7 +57,6 @@ class BookBatchEnrichmentWorker(
         var shouldRescheduleTomorrow = false
         var statusNote = ""
 
-        val initialSnap = settingsRepository.getSnapshot()
         setForeground(
             NotificationHelper.buildDataSyncForegroundInfo(
                 context = applicationContext,
@@ -65,6 +74,10 @@ class BookBatchEnrichmentWorker(
         return try {
             while (!isStopped) {
                 val snapBeforeBatch = settingsRepository.getSnapshot()
+                if (snapBeforeBatch.liteModeEnabled) {
+                    statusNote = "Enriquecimento automático pausado pelo Modo Lite."
+                    break
+                }
                 val remainingToday = snapBeforeBatch.bookBatchDailyLimit - snapBeforeBatch.bookBatchProcessedToday
                 if (remainingToday <= 0) {
                     shouldRescheduleTomorrow = true
@@ -218,8 +231,9 @@ class BookBatchEnrichmentWorker(
             }
 
             settingsRepository.setBookBatchPaused(false)
-            if (shouldRescheduleTomorrow && !isStopped) {
-                scheduleNextDayContinuation(applicationContext, settingsRepository.getSnapshot().wifiOnlySyncAndDownloads)
+            val finalSnap = settingsRepository.getSnapshot()
+            if (shouldRescheduleTomorrow && !isStopped && !finalSnap.liteModeEnabled) {
+                scheduleNextDayContinuation(applicationContext, finalSnap.wifiOnlySyncAndDownloads)
             }
 
             Result.success(

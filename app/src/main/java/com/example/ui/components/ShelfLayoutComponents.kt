@@ -66,8 +66,12 @@ fun rememberIsLandscape(): Boolean {
  * - Tablet portrait / phone landscape (~600–840dp): 4 to 5 columns
  * - Tablet landscape (~900–1280dp): 6 to 8 columns (auto-drops 1–2 cols when side panel opens)
  */
-fun resolveAutoShelfColumns(availableWidth: Dp): Int {
-    return when {
+fun resolveAutoShelfColumns(
+    availableWidth: Dp,
+    isLandscape: Boolean = false,
+    liteMode: Boolean = false
+): Int {
+    val baseColumns = when {
         availableWidth < 480.dp -> 3
         availableWidth < 660.dp -> 4
         availableWidth < 860.dp -> 5
@@ -75,10 +79,24 @@ fun resolveAutoShelfColumns(availableWidth: Dp): Int {
         availableWidth < 1180.dp -> 7
         else -> 8
     }
+    return if (liteMode) {
+        baseColumns.coerceAtMost(if (isLandscape) 4 else 3)
+    } else {
+        baseColumns
+    }
 }
 
-fun resolveShelfGridColumns(mode: LibraryViewMode, availableWidth: Dp): Int {
-    return mode.fixedColumns ?: resolveAutoShelfColumns(availableWidth)
+fun resolveShelfGridColumns(
+    mode: LibraryViewMode,
+    availableWidth: Dp,
+    isLandscape: Boolean = false,
+    liteMode: Boolean = false
+): Int {
+    return mode.fixedColumns ?: resolveAutoShelfColumns(
+        availableWidth = availableWidth,
+        isLandscape = isLandscape,
+        liteMode = liteMode
+    )
 }
 
 fun shelfGridSpacingFor(columns: Int): ShelfGridSpacing {

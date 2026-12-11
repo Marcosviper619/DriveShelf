@@ -118,7 +118,8 @@ data class ComicVinePublisher(
 data class ComicVineImage(
     @Json(name = "super_url") val superUrl: String? = null,
     @Json(name = "medium_url") val mediumUrl: String? = null,
-    @Json(name = "small_url") val smallUrl: String? = null
+    @Json(name = "small_url") val smallUrl: String? = null,
+    @Json(name = "thumb_url") val thumbUrl: String? = null
 )
 
 interface ComicVineApiService {

@@ -65,7 +65,8 @@ data class AutoBatchEnrichmentState(
     val enrichedComicSeriesCount: Int = 0,
     val pendingComicSeriesCount: Int = 0,
     val bookStatusNote: String? = null,
-    val comicStatusNote: String? = null
+    val comicStatusNote: String? = null,
+    val isLiteModeEnabled: Boolean = false
 ) {
     val isBookActiveOrScheduled: Boolean get() = isBookRunning || isBookScheduled
     val isComicActiveOrScheduled: Boolean get() = isComicRunning || isComicScheduled
@@ -81,9 +82,13 @@ class SettingsViewModel(
     private val backupManager: SqliteBackupManager,
     private val metadataCatalogManager: MetadataCatalogManager,
     private val offlineTestModeManager: OfflineTestModeManager,
-    private val imageLoader: ImageLoader,
+    private val imageLoaderProvider: () -> ImageLoader,
+    private val onLiteModeChanged: (Boolean) -> Unit,
     databaseGeneration: StateFlow<Int>
 ) : ViewModel() {
+
+    val isLowRamDeviceDetected: Boolean = settingsRepository.isLowRamDeviceDetected()
+    val deviceTotalRamMb: Int = settingsRepository.getDeviceTotalRamMb()
 
     val settings: StateFlow<AppSettings> = settingsRepository.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettings())
@@ -200,7 +205,8 @@ class SettingsViewModel(
             enrichedComicSeriesCount = batchStats.enrichedComicSeriesCount,
             pendingComicSeriesCount = batchStats.pendingComicSeriesCount,
             bookStatusNote = bookNote,
-            comicStatusNote = comicNote
+            comicStatusNote = comicNote,
+            isLiteModeEnabled = appSettings.liteModeEnabled
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AutoBatchEnrichmentState())
 
@@ -337,10 +343,27 @@ class SettingsViewModel(
         viewModelScope.launch { settingsRepository.setDownloadFolderMode(mode) }
     }
 
+    fun setLiteModeEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setLiteModeEnabled(enabled)
+            onLiteModeChanged(enabled)
+            if (enabled) {
+                libraryRepository.cancelAllAutoBatchEnrichmentForLiteMode()
+                _statusMessage.value = "Modo Lite ativado: capas ultraleves, cache 60 MB e workers automáticos pausados."
+            } else {
+                if (settings.value.autoDailyBookEnrichment) {
+                    libraryRepository.setDailyAutoBookEnrichment(true)
+                }
+                _statusMessage.value = "Modo Lite desativado: qualidade padrão e cache de 400 MB restaurados."
+            }
+            refreshCacheSize()
+        }
+    }
+
     fun setWifiOnly(wifiOnly: Boolean) {
         viewModelScope.launch {
             settingsRepository.setWifiOnly(wifiOnly)
-            if (settings.value.autoDailyBookEnrichment) {
+            if (settings.value.autoDailyBookEnrichment && !settings.value.liteModeEnabled) {
                 libraryRepository.setDailyAutoBookEnrichment(true)
             }
         }
@@ -371,6 +394,10 @@ class SettingsViewModel(
 
     fun setAutoDailyBookEnrichment(enabled: Boolean) {
         viewModelScope.launch {
+            if (enabled && settings.value.liteModeEnabled) {
+                _statusMessage.value = "Pausado pelo Modo Lite. Desative o Modo Lite para agendar enriquecimento automático."
+                return@launch
+            }
             libraryRepository.setDailyAutoBookEnrichment(enabled)
             _statusMessage.value = if (enabled) {
                 "Preenchimento diário automático de livros ativado."
@@ -388,6 +415,10 @@ class SettingsViewModel(
 
     fun startBookBatchNow() {
         viewModelScope.launch {
+            if (settings.value.liteModeEnabled) {
+                _statusMessage.value = "Enriquecimento em lote pausado pelo Modo Lite. Use importação .zip/.json.gz ou desative o Modo Lite."
+                return@launch
+            }
             val current = autoBatchState.value
             if (current.pendingBooksCount <= 0) {
                 _statusMessage.value = "Todos os livros já foram enriquecidos."
@@ -429,6 +460,10 @@ class SettingsViewModel(
 
     fun startComicSeriesBatchNow() {
         viewModelScope.launch {
+            if (settings.value.liteModeEnabled) {
+                _statusMessage.value = "Enriquecimento em lote pausado pelo Modo Lite. Use importação .zip/.json.gz ou desative o Modo Lite."
+                return@launch
+            }
             val current = autoBatchState.value
             if (current.pendingComicSeriesCount <= 0) {
                 _statusMessage.value = "Todas as séries de quadrinhos já foram enriquecidas."
@@ -536,7 +571,7 @@ class SettingsViewModel(
     fun clearCoverCache() {
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
-                CoilImageLoaderFactory.clearAllCoverCaches(appContext, imageLoader)
+                CoilImageLoaderFactory.clearAllCoverCaches(appContext, imageLoaderProvider())
             }
             refreshCacheSize()
             _statusMessage.value = "Cache de capas limpo."

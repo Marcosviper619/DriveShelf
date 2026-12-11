@@ -85,6 +85,7 @@ import com.example.domain.model.MetadataCandidate
 import com.example.domain.model.MetadataStatus
 import com.example.domain.util.FilenameParser
 import com.example.ui.components.MediaCoverImage
+import com.example.ui.theme.LocalLiteMode
 import com.example.ui.viewmodel.DetailsViewModel
 import java.text.NumberFormat
 import java.util.Locale
@@ -130,6 +131,7 @@ fun DetailsScreen(
     }
 
     val cs = MaterialTheme.colorScheme
+    val isLiteMode = LocalLiteMode.current
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -228,19 +230,24 @@ fun DetailsScreen(
                     .padding(horizontal = 20.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // Editorial hero cover section with subtle radial amber glow
+                // Editorial hero cover section with subtle radial amber glow (flat in Lite Mode)
+                val heroBackgroundModifier = if (isLiteMode) {
+                    Modifier.background(cs.surfaceContainer)
+                } else {
+                    Modifier.background(
+                        Brush.radialGradient(
+                            colors = listOf(
+                                cs.primaryContainer.copy(alpha = 0.45f),
+                                cs.surfaceContainer
+                            )
+                        )
+                    )
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(20.dp))
-                        .background(
-                            Brush.radialGradient(
-                                colors = listOf(
-                                    cs.primaryContainer.copy(alpha = 0.45f),
-                                    cs.surfaceContainer
-                                )
-                            )
-                        )
+                        .then(heroBackgroundModifier)
                         .padding(vertical = 20.dp),
                     contentAlignment = Alignment.Center
                 ) {
@@ -500,7 +507,7 @@ fun DetailsScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .animateContentSize(),
+                        .then(if (isLiteMode) Modifier else Modifier.animateContentSize()),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(text = "Sinopse", style = MaterialTheme.typography.titleMedium)

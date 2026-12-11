@@ -1,5 +1,6 @@
 package com.example.data.local
 
+import android.app.ActivityManager
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
@@ -49,13 +50,37 @@ data class AppSettings(
     val ignoredUpdateVersionCode: Int = 0,
     val lastSeenVersionCode: Int = 0,
     val catalogRulesVersion: Int = 0,
-    val isTestMode: Boolean = false
+    val isTestMode: Boolean = false,
+    val liteModeEnabled: Boolean = false
 ) {
     fun viewModeForOrientation(isLandscape: Boolean): LibraryViewMode =
         if (isLandscape) libraryViewModeLandscape else libraryViewModePortrait
 }
 
 class SettingsRepository(private val context: Context) {
+
+    companion object {
+        const val LOW_RAM_THRESHOLD_BYTES = 2_147_483_648L // 2 GB
+
+        fun detectLowRamDevice(context: Context): Boolean {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                ?: return false
+            if (am.isLowRamDevice) return true
+            val memInfo = ActivityManager.MemoryInfo()
+            am.getMemoryInfo(memInfo)
+            return memInfo.totalMem in 1L..LOW_RAM_THRESHOLD_BYTES
+        }
+
+        fun getDeviceTotalRamMb(context: Context): Int {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                ?: return 0
+            val memInfo = ActivityManager.MemoryInfo()
+            am.getMemoryInfo(memInfo)
+            return (memInfo.totalMem / (1024L * 1024L)).toInt()
+        }
+    }
+
+    private val autoDetectedLowRam: Boolean by lazy { detectLowRamDevice(context) }
 
     private object Keys {
         val THEME_MODE = stringPreferencesKey("theme_mode")
@@ -89,6 +114,7 @@ class SettingsRepository(private val context: Context) {
         val LAST_SEEN_VERSION_CODE = intPreferencesKey("last_seen_version_code")
         val CATALOG_RULES_VERSION = intPreferencesKey("catalog_rules_version")
         val IS_TEST_MODE = booleanPreferencesKey("is_test_mode")
+        val LITE_MODE_ENABLED = booleanPreferencesKey("lite_mode_enabled")
     }
 
     val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
@@ -142,11 +168,34 @@ class SettingsRepository(private val context: Context) {
             ignoredUpdateVersionCode = prefs[Keys.IGNORED_UPDATE_VERSION_CODE] ?: 0,
             lastSeenVersionCode = prefs[Keys.LAST_SEEN_VERSION_CODE] ?: 0,
             catalogRulesVersion = prefs[Keys.CATALOG_RULES_VERSION] ?: 0,
-            isTestMode = prefs[Keys.IS_TEST_MODE] ?: false
+            isTestMode = prefs[Keys.IS_TEST_MODE] ?: false,
+            liteModeEnabled = prefs[Keys.LITE_MODE_ENABLED] ?: autoDetectedLowRam
         )
     }
 
     suspend fun getSnapshot(): AppSettings = settingsFlow.first()
+
+    fun isLowRamDeviceDetected(): Boolean = autoDetectedLowRam
+
+    fun getDeviceTotalRamMb(): Int = Companion.getDeviceTotalRamMb(context)
+
+    suspend fun initializeLiteModeDefaultIfUnset(): Boolean {
+        var effectiveLiteMode = autoDetectedLowRam
+        context.settingsDataStore.edit { prefs ->
+            val existing = prefs[Keys.LITE_MODE_ENABLED]
+            if (existing == null) {
+                prefs[Keys.LITE_MODE_ENABLED] = autoDetectedLowRam
+                effectiveLiteMode = autoDetectedLowRam
+            } else {
+                effectiveLiteMode = existing
+            }
+        }
+        return effectiveLiteMode
+    }
+
+    suspend fun setLiteModeEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.LITE_MODE_ENABLED] = enabled }
+    }
 
     suspend fun setThemeMode(mode: AppThemeMode) {
         context.settingsDataStore.edit { it[Keys.THEME_MODE] = mode.name }

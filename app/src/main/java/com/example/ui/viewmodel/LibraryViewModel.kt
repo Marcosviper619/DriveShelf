@@ -33,6 +33,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -85,47 +86,75 @@ class LibraryViewModel(
     private val _testModeMessage = MutableStateFlow<String?>(null)
     val testModeMessage: StateFlow<String?> = _testModeMessage.asStateFlow()
 
+    private val _isSideFilterPanelVisible = MutableStateFlow(false)
+
     val settings: StateFlow<AppSettings> = settingsRepository.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettings())
+
+    private val liteModeFlow: Flow<Boolean> = settingsRepository.settingsFlow
+        .map { it.liteModeEnabled }
+        .distinctUntilChanged()
 
     val stats: StateFlow<LibraryStats> = databaseGeneration
         .flatMapLatest { repository.observeLibraryStats() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), LibraryStats())
 
-    val availableFormats: StateFlow<List<String>> = databaseGeneration
-        .flatMapLatest { repository.observeAvailableFormats() }
+    val availableFormats: StateFlow<List<String>> = combine(
+        databaseGeneration,
+        _isSideFilterPanelVisible
+    ) { _, isVisible -> isVisible }
+        .flatMapLatest { isVisible ->
+            if (isVisible) repository.observeAvailableFormats() else emptyFlow()
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val availableGenres: StateFlow<List<String>> = combine(
         databaseGeneration,
-        _filterState.map { it.category }.distinctUntilChanged()
-    ) { _, category -> category }
-        .flatMapLatest { category -> repository.observeAvailableGenres(category) }
+        _filterState.map { it.category }.distinctUntilChanged(),
+        _isSideFilterPanelVisible
+    ) { _, category, isVisible -> category to isVisible }
+        .flatMapLatest { (category, isVisible) ->
+            if (isVisible) repository.observeAvailableGenres(category) else emptyFlow()
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val availableGenresWithCount: StateFlow<List<GenreCount>> = combine(
         databaseGeneration,
-        _filterState.map { it.category }.distinctUntilChanged()
-    ) { _, category -> category }
-        .flatMapLatest { category -> repository.observeAvailableGenresWithCount(category) }
+        _filterState.map { it.category }.distinctUntilChanged(),
+        _isSideFilterPanelVisible
+    ) { _, category, isVisible -> category to isVisible }
+        .flatMapLatest { (category, isVisible) ->
+            if (isVisible) repository.observeAvailableGenresWithCount(category) else emptyFlow()
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val availablePublishersWithCount: StateFlow<List<PublisherCount>> = combine(
         databaseGeneration,
-        _filterState.map { it.category }.distinctUntilChanged()
-    ) { _, category -> category }
-        .flatMapLatest { category -> repository.observeAvailablePublishersWithCount(category) }
+        _filterState.map { it.category }.distinctUntilChanged(),
+        _isSideFilterPanelVisible
+    ) { _, category, isVisible -> category to isVisible }
+        .flatMapLatest { (category, isVisible) ->
+            if (isVisible) repository.observeAvailablePublishersWithCount(category) else emptyFlow()
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val availableFranchisesWithCount: StateFlow<List<FranchiseCount>> = combine(
         databaseGeneration,
-        _filterState.map { it.category }.distinctUntilChanged()
-    ) { _, category -> category }
-        .flatMapLatest { category -> repository.observeAvailableFranchisesWithCount(category) }
+        _filterState.map { it.category }.distinctUntilChanged(),
+        _isSideFilterPanelVisible
+    ) { _, category, isVisible -> category to isVisible }
+        .flatMapLatest { (category, isVisible) ->
+            if (isVisible) repository.observeAvailableFranchisesWithCount(category) else emptyFlow()
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val availableComicPublishers: StateFlow<List<PublisherCount>> = databaseGeneration
-        .flatMapLatest { repository.observeAvailableComicPublishers() }
+    val availableComicPublishers: StateFlow<List<PublisherCount>> = combine(
+        databaseGeneration,
+        _isSideFilterPanelVisible
+    ) { _, isVisible -> isVisible }
+        .flatMapLatest { isVisible ->
+            if (isVisible) repository.observeAvailableComicPublishers() else emptyFlow()
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     /**
@@ -166,11 +195,12 @@ class LibraryViewModel(
 
     val pagedItems: Flow<PagingData<MediaItemEntity>> = combine(
         effectiveFilterFlow,
+        liteModeFlow,
         databaseGeneration
-    ) { effectiveFilter, _ ->
-        effectiveFilter
-    }.flatMapLatest { effectiveFilter ->
-        repository.observeLibraryPaged(effectiveFilter)
+    ) { effectiveFilter, liteMode, _ ->
+        effectiveFilter to liteMode
+    }.flatMapLatest { (effectiveFilter, liteMode) ->
+        repository.observeLibraryPaged(effectiveFilter, liteMode = liteMode)
     }.cachedIn(viewModelScope)
 
     val filteredCollections: StateFlow<List<LibraryCollectionSummary>> = combine(
@@ -317,8 +347,13 @@ class LibraryViewModel(
         _filterState.update { it.copy(sortOption = sortOption) }
     }
 
+    fun setSideFilterPanelVisible(visible: Boolean) {
+        _isSideFilterPanelVisible.value = visible
+    }
+
     fun onVisibleItemsChanged(visibleItems: List<MediaItemEntity>) {
-        if (!settings.value.isTestMode) {
+        val currentSettings = settings.value
+        if (!currentSettings.isTestMode && !currentSettings.liteModeEnabled) {
             viewportPrefetchManager.enqueueVisibleItems(visibleItems)
         }
     }

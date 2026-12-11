@@ -58,7 +58,8 @@ class DriveShelfViewModelFactory(
                 backupManager = container.sqliteBackupManager,
                 metadataCatalogManager = container.metadataCatalogManager,
                 offlineTestModeManager = container.offlineTestModeManager,
-                imageLoader = container.imageLoader,
+                imageLoaderProvider = { container.imageLoader },
+                onLiteModeChanged = { container.applyLiteModeImageLoader(it) },
                 databaseGeneration = container.databaseGeneration
             ) as T
 

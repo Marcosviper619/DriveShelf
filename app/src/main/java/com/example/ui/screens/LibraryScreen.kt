@@ -88,6 +88,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.paging.LoadState
 import androidx.paging.compose.LazyPagingItems
 import androidx.paging.compose.collectAsLazyPagingItems
+import androidx.paging.compose.itemContentType
 import androidx.paging.compose.itemKey
 import com.example.R
 import com.example.data.local.AppSettings
@@ -156,42 +157,61 @@ fun LibraryScreen(
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val isWideLayout = maxWidth >= 600.dp
+        val isSidePanelVisible = if (isWideLayout) {
+            widePanelExpanded
+        } else {
+            drawerState.isOpen || drawerState.targetValue == DrawerValue.Open
+        }
+
+        LaunchedEffect(isSidePanelVisible) {
+            viewModel.setSideFilterPanelVisible(isSidePanelVisible)
+        }
 
         if (isWideLayout) {
+            val wideSidePanel: @Composable () -> Unit = {
+                Row(modifier = Modifier.fillMaxHeight()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier
+                            .width(280.dp)
+                            .fillMaxHeight()
+                    ) {
+                        LibrarySideFilterPanelContent(
+                            filter = filter,
+                            genres = availableGenresWithCount,
+                            publishers = availablePublishersWithCount,
+                            franchises = availableFranchisesWithCount,
+                            formats = availableFormats,
+                            showCloseButton = true,
+                            onClose = { widePanelExpanded = false },
+                            onSelectGenre = viewModel::selectGenre,
+                            onSelectPublisher = viewModel::selectPublisher,
+                            onSelectFranchise = viewModel::selectFranchise,
+                            onSelectFormat = viewModel::selectFormat,
+                            onSelectMetadataStatus = viewModel::selectMetadataStatus,
+                            onMinRatingChange = viewModel::setMinRating,
+                            onDownloadedOnlyChange = viewModel::setDownloadedOnly,
+                            onSelectSortOption = viewModel::setSortOption,
+                            onResetFilters = viewModel::resetFilters,
+                            onEnrichFilteredBatch = viewModel::enrichCurrentFilterBatch
+                        )
+                    }
+                    VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                }
+            }
+
             Row(modifier = Modifier.fillMaxSize()) {
-                AnimatedVisibility(
-                    visible = widePanelExpanded,
-                    enter = expandHorizontally(),
-                    exit = shrinkHorizontally()
-                ) {
-                    Row(modifier = Modifier.fillMaxHeight()) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            modifier = Modifier
-                                .width(280.dp)
-                                .fillMaxHeight()
-                        ) {
-                            LibrarySideFilterPanelContent(
-                                filter = filter,
-                                genres = availableGenresWithCount,
-                                publishers = availablePublishersWithCount,
-                                franchises = availableFranchisesWithCount,
-                                formats = availableFormats,
-                                showCloseButton = true,
-                                onClose = { widePanelExpanded = false },
-                                onSelectGenre = viewModel::selectGenre,
-                                onSelectPublisher = viewModel::selectPublisher,
-                                onSelectFranchise = viewModel::selectFranchise,
-                                onSelectFormat = viewModel::selectFormat,
-                                onSelectMetadataStatus = viewModel::selectMetadataStatus,
-                                onMinRatingChange = viewModel::setMinRating,
-                                onDownloadedOnlyChange = viewModel::setDownloadedOnly,
-                                onSelectSortOption = viewModel::setSortOption,
-                                onResetFilters = viewModel::resetFilters,
-                                onEnrichFilteredBatch = viewModel::enrichCurrentFilterBatch
-                            )
-                        }
-                        VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                if (settings.liteModeEnabled) {
+                    if (widePanelExpanded) {
+                        wideSidePanel()
+                    }
+                } else {
+                    AnimatedVisibility(
+                        visible = widePanelExpanded,
+                        enter = expandHorizontally(),
+                        exit = shrinkHorizontally()
+                    ) {
+                        wideSidePanel()
                     }
                 }
 
@@ -377,9 +397,19 @@ private fun LibraryMainContent(
     }
 
     // Measure the REAL available width of the grid pane (already subtracting the 280dp side panel when open)
+    val isLiteMode = settings.liteModeEnabled
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-        val autoResolvedColumns = resolveAutoShelfColumns(maxWidth)
-        val resolvedColumns = resolveShelfGridColumns(activeViewMode, maxWidth)
+        val autoResolvedColumns = resolveAutoShelfColumns(
+            availableWidth = maxWidth,
+            isLandscape = isLandscape,
+            liteMode = isLiteMode
+        )
+        val resolvedColumns = resolveShelfGridColumns(
+            mode = activeViewMode,
+            availableWidth = maxWidth,
+            isLandscape = isLandscape,
+            liteMode = isLiteMode
+        )
         val gridSpacing = shelfGridSpacingFor(resolvedColumns)
 
         // Internal drill-down view for an opened Collection/Album
@@ -463,7 +493,8 @@ private fun LibraryMainContent(
                     ) {
                         items(
                             items = collectionItems,
-                            key = { it.driveFileId }
+                            key = { it.driveFileId },
+                            contentType = { "collection_edition" }
                         ) { item ->
                             MediaGridCard(
                                 item = item,
@@ -482,7 +513,8 @@ private fun LibraryMainContent(
                     ) {
                         items(
                             items = collectionItems,
-                            key = { it.driveFileId }
+                            key = { it.driveFileId },
+                            contentType = { "collection_edition" }
                         ) { item ->
                             MediaCompactListRow(
                                 item = item,
@@ -804,8 +836,9 @@ private fun LibraryMainContent(
                         onEnterOfflineTestMode = onEnterOfflineTestMode
                     )
                 } else {
-                    AnimatedContent(
-                        targetState = activeViewMode == LibraryViewMode.LIST,
+                    LiteAwareModeSwitch(
+                        isListMode = activeViewMode == LibraryViewMode.LIST,
+                        isLiteMode = isLiteMode,
                         label = "library_collections_view_mode_transition",
                         modifier = Modifier.weight(1f)
                     ) { isListMode ->
@@ -824,7 +857,8 @@ private fun LibraryMainContent(
                             ) {
                                 items(
                                     items = filteredCollections,
-                                    key = { it.collectionKey }
+                                    key = { it.collectionKey },
+                                    contentType = { if (it.itemCount == 1) "single_media" else "collection_album" }
                                 ) { summary ->
                                     if (summary.itemCount == 1) {
                                         val singleItem = remember(summary) { summary.toSampleMediaItemEntity() }
@@ -852,7 +886,8 @@ private fun LibraryMainContent(
                             ) {
                                 items(
                                     items = filteredCollections,
-                                    key = { it.collectionKey }
+                                    key = { it.collectionKey },
+                                    contentType = { if (it.itemCount == 1) "single_media" else "collection_album" }
                                 ) { summary ->
                                     if (summary.itemCount == 1) {
                                         val singleItem = remember(summary) { summary.toSampleMediaItemEntity() }
@@ -885,14 +920,16 @@ private fun LibraryMainContent(
                         onEnterOfflineTestMode = onEnterOfflineTestMode
                     )
                 } else {
-                    AnimatedContent(
-                        targetState = activeViewMode == LibraryViewMode.LIST,
+                    LiteAwareModeSwitch(
+                        isListMode = activeViewMode == LibraryViewMode.LIST,
+                        isLiteMode = isLiteMode,
                         label = "library_view_mode_transition",
                         modifier = Modifier.weight(1f)
                     ) { isListMode ->
                         if (!isListMode) {
                             val gridState = rememberLazyGridState()
-                            LaunchedEffect(gridState, pagedItems.itemCount) {
+                            LaunchedEffect(gridState, pagedItems.itemCount, isLiteMode, settings.isTestMode) {
+                                if (isLiteMode || settings.isTestMode) return@LaunchedEffect
                                 snapshotFlow {
                                     gridState.layoutInfo.visibleItemsInfo.map { it.index }
                                 }
@@ -921,7 +958,8 @@ private fun LibraryMainContent(
                             ) {
                                 items(
                                     count = pagedItems.itemCount,
-                                    key = pagedItems.itemKey { it.driveFileId }
+                                    key = pagedItems.itemKey { it.driveFileId },
+                                    contentType = pagedItems.itemContentType { "media_item" }
                                 ) { index ->
                                     val item = pagedItems[index]
                                     if (item != null) {
@@ -935,7 +973,8 @@ private fun LibraryMainContent(
                             }
                         } else {
                             val listState = rememberLazyListState()
-                            LaunchedEffect(listState, pagedItems.itemCount) {
+                            LaunchedEffect(listState, pagedItems.itemCount, isLiteMode, settings.isTestMode) {
+                                if (isLiteMode || settings.isTestMode) return@LaunchedEffect
                                 snapshotFlow {
                                     listState.layoutInfo.visibleItemsInfo.map { it.index }
                                 }
@@ -959,7 +998,8 @@ private fun LibraryMainContent(
                             ) {
                                 items(
                                     count = pagedItems.itemCount,
-                                    key = pagedItems.itemKey { it.driveFileId }
+                                    key = pagedItems.itemKey { it.driveFileId },
+                                    contentType = pagedItems.itemContentType { "media_item" }
                                 ) { index ->
                                     val item = pagedItems[index]
                                     if (item != null) {
@@ -974,6 +1014,29 @@ private fun LibraryMainContent(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun LiteAwareModeSwitch(
+    isListMode: Boolean,
+    isLiteMode: Boolean,
+    label: String,
+    modifier: Modifier = Modifier,
+    content: @Composable (Boolean) -> Unit
+) {
+    if (isLiteMode) {
+        Box(modifier = modifier) {
+            content(isListMode)
+        }
+    } else {
+        AnimatedContent(
+            targetState = isListMode,
+            label = label,
+            modifier = modifier
+        ) { target ->
+            content(target)
         }
     }
 }

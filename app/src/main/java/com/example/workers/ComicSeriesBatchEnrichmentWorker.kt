@@ -35,6 +35,16 @@ class ComicSeriesBatchEnrichmentWorker(
 ) : CoroutineWorker(appContext, workerParams) {
 
     override suspend fun doWork(): Result {
+        if (settingsRepository.getSnapshot().liteModeEnabled) {
+            return Result.success(
+                workDataOf(
+                    OUTPUT_PROCESSED_SERIES to 0,
+                    OUTPUT_ENRICHED_SERIES to 0,
+                    OUTPUT_RESCHEDULED to false,
+                    OUTPUT_NOTE to "Enriquecimento automático de HQs pausado pelo Modo Lite."
+                )
+            )
+        }
         settingsRepository.setComicBatchPaused(false)
 
         var processedSeries = 0
@@ -72,6 +82,10 @@ class ComicSeriesBatchEnrichmentWorker(
             val totalInCycle = seriesSamples.size
             for (sample in seriesSamples) {
                 if (isStopped) break
+                if (settingsRepository.getSnapshot().liteModeEnabled) {
+                    statusNote = "Enriquecimento automático de HQs pausado pelo Modo Lite."
+                    break
+                }
                 if (processedSeries >= MAX_SERIES_PER_HOUR) {
                     shouldRescheduleNextHour = true
                     statusNote = "Limite seguro de $MAX_SERIES_PER_HOUR séries/hora atingido. Continuará na próxima hora."
@@ -163,10 +177,11 @@ class ComicSeriesBatchEnrichmentWorker(
             }
 
             settingsRepository.setComicBatchPaused(false)
-            if (shouldRescheduleNextHour && !isStopped) {
+            val finalSnap = settingsRepository.getSnapshot()
+            if (shouldRescheduleNextHour && !isStopped && !finalSnap.liteModeEnabled) {
                 scheduleNextHourContinuation(
                     context = applicationContext,
-                    wifiOnly = settingsRepository.getSnapshot().wifiOnlySyncAndDownloads
+                    wifiOnly = finalSnap.wifiOnlySyncAndDownloads
                 )
             }
 

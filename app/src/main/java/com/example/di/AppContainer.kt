@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.work.ListenableWorker
 import androidx.work.WorkerFactory
 import androidx.work.WorkerParameters
+import coil.Coil
 import coil.ImageLoader
 import com.example.data.auth.DriveAuthManager
 import com.example.data.local.DriveShelfDatabase
@@ -108,12 +109,34 @@ class AppContainer(private val appContext: Context) {
         .build()
         .create(ComicVineApiService::class.java)
 
-    val imageLoader: ImageLoader = CoilImageLoaderFactory.create(
+    @Volatile
+    private var currentImageLoaderLiteMode: Boolean = settingsRepository.isLowRamDeviceDetected()
+
+    @Volatile
+    private var _imageLoader: ImageLoader = CoilImageLoaderFactory.create(
         context = appContext,
         authManager = driveAuthManager,
         driveApiProvider = { driveApiService },
-        mediaItemDaoProvider = { database.mediaItemDao() }
+        mediaItemDaoProvider = { database.mediaItemDao() },
+        liteMode = currentImageLoaderLiteMode
     )
+    val imageLoader: ImageLoader get() = _imageLoader
+
+    @Synchronized
+    fun applyLiteModeImageLoader(liteMode: Boolean) {
+        viewportPrefetchManager.setLiteModeActive(liteMode)
+        if (liteMode == currentImageLoaderLiteMode) return
+        currentImageLoaderLiteMode = liteMode
+        val updated = CoilImageLoaderFactory.create(
+            context = appContext,
+            authManager = driveAuthManager,
+            driveApiProvider = { driveApiService },
+            mediaItemDaoProvider = { database.mediaItemDao() },
+            liteMode = liteMode
+        )
+        _imageLoader = updated
+        Coil.setImageLoader(updated)
+    }
 
     val sharedMetadataEnricher: MetadataEnricher = MetadataEnricher(
         context = appContext,
@@ -128,7 +151,8 @@ class AppContainer(private val appContext: Context) {
     val viewportPrefetchManager: com.example.data.metadata.ViewportPrefetchManager =
         com.example.data.metadata.ViewportPrefetchManager(
             databaseProvider = { database },
-            metadataEnricher = sharedMetadataEnricher
+            metadataEnricher = sharedMetadataEnricher,
+            settingsRepository = settingsRepository
         )
 
     val metadataCatalogManager: MetadataCatalogManager = MetadataCatalogManager(

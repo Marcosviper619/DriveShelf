@@ -18,6 +18,8 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -40,8 +42,11 @@ class DownloadsViewModel(
     val settings: StateFlow<AppSettings> = settingsRepository.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettings())
 
-    val downloadedItems: Flow<PagingData<MediaItemEntity>> = databaseGeneration
-        .flatMapLatest { repository.observeDownloadedPaged() }
+    val downloadedItems: Flow<PagingData<MediaItemEntity>> = combine(
+        databaseGeneration,
+        settingsRepository.settingsFlow.map { it.liteModeEnabled }.distinctUntilChanged()
+    ) { _, liteMode -> liteMode }
+        .flatMapLatest { liteMode -> repository.observeDownloadedPaged(liteMode = liteMode) }
         .cachedIn(viewModelScope)
 
     val stats: StateFlow<LibraryStats> = databaseGeneration

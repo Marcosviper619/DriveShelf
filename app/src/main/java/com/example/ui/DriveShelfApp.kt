@@ -1,6 +1,11 @@
 package com.example.ui
 
 import android.net.Uri
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -27,6 +32,7 @@ import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
@@ -55,6 +61,7 @@ import com.example.ui.screens.FoldersScreen
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.DriveShelfTheme
+import com.example.ui.theme.LocalLiteMode
 import com.example.ui.viewmodel.DetailsViewModel
 import com.example.ui.viewmodel.DownloadsViewModel
 import com.example.ui.viewmodel.DriveShelfViewModelFactory
@@ -133,6 +140,9 @@ fun DriveShelfApp(container: AppContainer) {
     LaunchedEffect(Unit) {
         updateViewModel.onAppLaunched()
     }
+    LaunchedEffect(settings.liteModeEnabled) {
+        container.applyLiteModeImageLoader(settings.liteModeEnabled)
+    }
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
@@ -149,6 +159,7 @@ fun DriveShelfApp(container: AppContainer) {
     }
 
     DriveShelfTheme(themeMode = settings.themeMode) {
+        CompositionLocalProvider(LocalLiteMode provides settings.liteModeEnabled) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val useNavigationRail = maxWidth >= 600.dp
 
@@ -225,6 +236,18 @@ fun DriveShelfApp(container: AppContainer) {
                     NavHost(
                         navController = navController,
                         startDestination = DriveShelfRoutes.LIBRARY,
+                        enterTransition = {
+                            if (settings.liteModeEnabled) EnterTransition.None else fadeIn(tween(220))
+                        },
+                        exitTransition = {
+                            if (settings.liteModeEnabled) ExitTransition.None else fadeOut(tween(180))
+                        },
+                        popEnterTransition = {
+                            if (settings.liteModeEnabled) EnterTransition.None else fadeIn(tween(220))
+                        },
+                        popExitTransition = {
+                            if (settings.liteModeEnabled) ExitTransition.None else fadeOut(tween(180))
+                        },
                         modifier = Modifier.weight(1f)
                     ) {
                         composable(DriveShelfRoutes.LIBRARY) {
@@ -303,6 +326,7 @@ fun DriveShelfApp(container: AppContainer) {
                     buildInstallApkIntent = updateViewModel::buildInstallApkIntent
                 )
             }
+        }
         }
     }
 }

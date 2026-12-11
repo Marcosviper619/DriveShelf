@@ -44,6 +44,7 @@ class DriveThumbnailRefreshInterceptor(
     companion object {
         const val HEADER_DRIVE_FILE_ID = "X-DriveShelf-FileId"
         const val HEADER_HIGH_RES = "X-DriveShelf-HighRes"
+        const val HEADER_LITE_MODE = "X-DriveShelf-LiteMode"
         private const val REFRESH_MIN_INTERVAL_MS = 600L
         private const val PER_FILE_COOLDOWN_MS = 10L * 60L * 1000L // 10 minutes
         private const val MAX_PLACEHOLDER_INSPECT_BYTES = 160L * 1024L
@@ -58,9 +59,11 @@ class DriveThumbnailRefreshInterceptor(
         val original = chain.request()
         val fileId = original.header(HEADER_DRIVE_FILE_ID)
         val highRes = original.header(HEADER_HIGH_RES) == "1"
+        val liteMode = original.header(HEADER_LITE_MODE) == "1"
         val cleanRequest = original.newBuilder()
             .removeHeader(HEADER_DRIVE_FILE_ID)
             .removeHeader(HEADER_HIGH_RES)
+            .removeHeader(HEADER_LITE_MODE)
             .build()
 
         var response = chain.proceed(cleanRequest)
@@ -80,7 +83,7 @@ class DriveThumbnailRefreshInterceptor(
 
         // Google Books HTTP 200 "image not available" placeholder detection & rejection
         if (response.isSuccessful && isGoogleBooksCoverUrl(requestUrlStr)) {
-            if (isGoogleBooksPlaceholderResponse(response)) {
+            if (isGoogleBooksPlaceholderResponse(response, liteMode = liteMode)) {
                 val fallbackZoomUrl = CoverUrlOptimizer.googleBooksZoomFallback(response.request.url.toString())
                 if (fallbackZoomUrl != null) {
                     response.close()
@@ -88,7 +91,7 @@ class DriveThumbnailRefreshInterceptor(
                         .url(fallbackZoomUrl)
                         .build()
                     val retried = chain.proceed(fallbackRequest)
-                    if (retried.isSuccessful && !isGoogleBooksPlaceholderResponse(retried)) {
+                    if (retried.isSuccessful && !isGoogleBooksPlaceholderResponse(retried, liteMode = liteMode)) {
                         return retried
                     }
                     retried.close()
@@ -131,7 +134,11 @@ class DriveThumbnailRefreshInterceptor(
                 }
             }
 
-            val upgradedFresh = CoverUrlOptimizer.upgrade(freshThumbnailUrl, highRes = highRes)
+            val upgradedFresh = CoverUrlOptimizer.upgrade(
+                url = freshThumbnailUrl,
+                highRes = highRes,
+                liteMode = liteMode
+            )
             if (!upgradedFresh.isNullOrBlank() && upgradedFresh != cleanRequest.url.toString()) {
                 response.close()
                 val retriedRequest = cleanRequest.newBuilder()
@@ -168,7 +175,7 @@ class DriveThumbnailRefreshInterceptor(
      * - Monochromatic light-gray card fingerprint (uniform light-gray border RGB 214..248 +
      *   >= 97% grayscale pixels + >= 72% light-gray background).
      */
-    private fun isGoogleBooksPlaceholderResponse(response: Response): Boolean {
+    private fun isGoogleBooksPlaceholderResponse(response: Response, liteMode: Boolean): Boolean {
         val finalUrl = response.request.url.toString().lowercase(Locale.ROOT)
         if (finalUrl.contains("no_cover") ||
             finalUrl.contains("not_available") ||
@@ -188,7 +195,7 @@ class DriveThumbnailRefreshInterceptor(
 
             val opts = BitmapFactory.Options().apply {
                 inSampleSize = 4
-                inPreferredConfig = Bitmap.Config.ARGB_8888
+                inPreferredConfig = if (liteMode) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
             }
             val bitmap = BitmapFactory.decodeByteArray(peeked, 0, peeked.size, opts)
                 ?: return@runCatching false
@@ -256,7 +263,13 @@ class DriveThumbnailRefreshInterceptor(
 
 object CoilImageLoaderFactory {
     private const val MAX_RAM_PERCENT = 0.18
-    private const val DISK_CACHE_MAX_BYTES = 400L * 1024L * 1024L // 400 MB LRU
+    private const val LITE_MAX_RAM_PERCENT = 0.10
+    private const val LITE_MAX_RAM_BYTES = 16L * 1024L * 1024L // 16 MB cap
+    private const val LITE_MIN_RAM_BYTES = 4L * 1024L * 1024L
+    const val DISK_CACHE_MAX_BYTES = 400L * 1024L * 1024L // 400 MB LRU
+    const val LITE_DISK_CACHE_MAX_BYTES = 60L * 1024L * 1024L // 60 MB LRU
+
+    fun diskCacheLimitMb(liteMode: Boolean): Int = if (liteMode) 60 else 400
 
     fun getDiskCacheDir(context: Context): File =
         File(context.cacheDir, "driveshelf_cover_cache")
@@ -265,7 +278,8 @@ object CoilImageLoaderFactory {
         context: Context,
         authManager: DriveAuthManager,
         driveApiProvider: () -> DriveApiService,
-        mediaItemDaoProvider: () -> MediaItemDao
+        mediaItemDaoProvider: () -> MediaItemDao,
+        liteMode: Boolean = false
     ): ImageLoader {
         val imageOkHttpClient = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
@@ -274,23 +288,40 @@ object CoilImageLoaderFactory {
             .addInterceptor(DriveAuthInterceptor(authManager))
             .build()
 
-        return ImageLoader.Builder(context.applicationContext)
+        val appContext = context.applicationContext
+        val builder = ImageLoader.Builder(appContext)
             .okHttpClient(imageOkHttpClient)
             .memoryCache {
-                MemoryCache.Builder(context.applicationContext)
-                    .maxSizePercent(MAX_RAM_PERCENT)
-                    .build()
+                if (liteMode) {
+                    val maxHeapBytes = Runtime.getRuntime().maxMemory()
+                    val targetBytes = min(
+                        (maxHeapBytes * LITE_MAX_RAM_PERCENT).toLong(),
+                        LITE_MAX_RAM_BYTES
+                    ).coerceAtLeast(LITE_MIN_RAM_BYTES)
+                    MemoryCache.Builder(appContext)
+                        .maxSizeBytes(targetBytes.toInt())
+                        .build()
+                } else {
+                    MemoryCache.Builder(appContext)
+                        .maxSizePercent(MAX_RAM_PERCENT)
+                        .build()
+                }
             }
             .diskCache {
                 DiskCache.Builder()
-                    .directory(getDiskCacheDir(context.applicationContext))
-                    .maxSizeBytes(DISK_CACHE_MAX_BYTES)
+                    .directory(getDiskCacheDir(appContext))
+                    .maxSizeBytes(if (liteMode) LITE_DISK_CACHE_MAX_BYTES else DISK_CACHE_MAX_BYTES)
                     .build()
             }
             .bitmapConfig(Bitmap.Config.RGB_565)
             .respectCacheHeaders(false)
-            .crossfade(180)
-            .build()
+
+        if (liteMode) {
+            builder.crossfade(false)
+        } else {
+            builder.crossfade(180)
+        }
+        return builder.build()
     }
 
     fun calculateCacheSizeBytes(context: Context): Long {

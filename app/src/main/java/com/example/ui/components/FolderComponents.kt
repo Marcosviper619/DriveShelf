@@ -54,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
+import coil.size.Precision
 import coil.size.Scale
 import coil.size.Size
 import com.example.data.local.dao.FolderSummary
@@ -61,6 +62,7 @@ import com.example.data.local.dao.GroupedSeriesSummary
 import com.example.data.media.DriveThumbnailRefreshInterceptor
 import com.example.domain.model.LibraryViewMode
 import com.example.domain.util.CoverUrlOptimizer
+import com.example.ui.theme.LocalLiteMode
 import com.example.ui.viewmodel.SeriesOrFranchiseEntry
 import java.text.NumberFormat
 import java.util.Locale
@@ -72,11 +74,16 @@ fun FolderBreadcrumbsBar(
     modifier: Modifier = Modifier
 ) {
     val cs = MaterialTheme.colorScheme
+    val isLiteMode = LocalLiteMode.current
     val listState = rememberLazyListState()
 
-    LaunchedEffect(breadcrumbs.size) {
+    LaunchedEffect(breadcrumbs.size, isLiteMode) {
         if (breadcrumbs.isNotEmpty()) {
-            listState.animateScrollToItem(breadcrumbs.size)
+            if (isLiteMode) {
+                listState.scrollToItem(breadcrumbs.size)
+            } else {
+                listState.animateScrollToItem(breadcrumbs.size)
+            }
         }
     }
 
@@ -225,20 +232,23 @@ fun FolderSummaryCard(
 ) {
     val cs = MaterialTheme.colorScheme
     val context = LocalContext.current
+    val isLiteMode = LocalLiteMode.current
     val numberFmt = remember { NumberFormat.getIntegerInstance(Locale("pt", "BR")) }
 
     val coverCandidates = remember(
         folder.category,
         folder.sampleRemoteCoverUrl,
         folder.sampleThumbnailLink,
-        folder.sampleLocalCoverPath
+        folder.sampleLocalCoverPath,
+        isLiteMode
     ) {
         CoverUrlOptimizer.resolveCoverCandidates(
             category = folder.category,
             remoteCoverUrl = folder.sampleRemoteCoverUrl,
             thumbnailLink = folder.sampleThumbnailLink,
             localCoverPath = folder.sampleLocalCoverPath,
-            highRes = false
+            highRes = false,
+            liteMode = isLiteMode
         )
     }
     var candidateIndex by remember(coverCandidates) { mutableIntStateOf(0) }
@@ -271,18 +281,30 @@ fun FolderSummaryCard(
                 contentAlignment = Alignment.Center
             ) {
                 if (coverModel != null) {
-                    val request = remember(coverModel, folder.sampleDriveFileId) {
+                    val request = remember(coverModel, folder.sampleDriveFileId, isLiteMode) {
                         val builder = ImageRequest.Builder(context)
                             .data(coverModel)
-                            .crossfade(160)
                             .scale(Scale.FILL)
-                            .size(Size(220, 320))
                             .bitmapConfig(Bitmap.Config.RGB_565)
+                        if (isLiteMode) {
+                            builder
+                                .crossfade(false)
+                                .precision(Precision.INEXACT)
+                                .size(Size(140, 200))
+                        } else {
+                            builder
+                                .crossfade(160)
+                                .size(Size(220, 320))
+                        }
                         val sampleId = folder.sampleDriveFileId
                         if (coverModel is String && !sampleId.isNullOrBlank()) {
                             builder.addHeader(
                                 DriveThumbnailRefreshInterceptor.HEADER_DRIVE_FILE_ID,
                                 sampleId
+                            )
+                            builder.addHeader(
+                                DriveThumbnailRefreshInterceptor.HEADER_LITE_MODE,
+                                if (isLiteMode) "1" else "0"
                             )
                         }
                         builder.build()
@@ -421,19 +443,22 @@ fun GroupedSeriesCard(
 ) {
     val cs = MaterialTheme.colorScheme
     val context = LocalContext.current
+    val isLiteMode = LocalLiteMode.current
 
     val coverCandidates = remember(
         series.category,
         series.sampleRemoteCoverUrl,
         series.sampleThumbnailLink,
-        series.sampleLocalCoverPath
+        series.sampleLocalCoverPath,
+        isLiteMode
     ) {
         CoverUrlOptimizer.resolveCoverCandidates(
             category = series.category,
             remoteCoverUrl = series.sampleRemoteCoverUrl,
             thumbnailLink = series.sampleThumbnailLink,
             localCoverPath = series.sampleLocalCoverPath,
-            highRes = false
+            highRes = false,
+            liteMode = isLiteMode
         )
     }
     var candidateIndex by remember(coverCandidates) { mutableIntStateOf(0) }
@@ -463,17 +488,29 @@ fun GroupedSeriesCard(
                 contentAlignment = Alignment.Center
             ) {
                 if (coverModel != null) {
-                    val request = remember(coverModel, series.sampleDriveFileId) {
+                    val request = remember(coverModel, series.sampleDriveFileId, isLiteMode) {
                         val builder = ImageRequest.Builder(context)
                             .data(coverModel)
-                            .crossfade(160)
                             .scale(Scale.FILL)
-                            .size(Size(220, 320))
                             .bitmapConfig(Bitmap.Config.RGB_565)
+                        if (isLiteMode) {
+                            builder
+                                .crossfade(false)
+                                .precision(Precision.INEXACT)
+                                .size(Size(140, 200))
+                        } else {
+                            builder
+                                .crossfade(160)
+                                .size(Size(220, 320))
+                        }
                         if (coverModel is String) {
                             builder.addHeader(
                                 DriveThumbnailRefreshInterceptor.HEADER_DRIVE_FILE_ID,
                                 series.sampleDriveFileId
+                            )
+                            builder.addHeader(
+                                DriveThumbnailRefreshInterceptor.HEADER_LITE_MODE,
+                                if (isLiteMode) "1" else "0"
                             )
                         }
                         builder.build()
@@ -582,20 +619,23 @@ fun FranchiseCollectionCard(
 ) {
     val cs = MaterialTheme.colorScheme
     val context = LocalContext.current
+    val isLiteMode = LocalLiteMode.current
     val numberFmt = remember { NumberFormat.getIntegerInstance(Locale("pt", "BR")) }
 
     val coverCandidates = remember(
         franchise.category,
         franchise.sampleRemoteCoverUrl,
         franchise.sampleThumbnailLink,
-        franchise.sampleLocalCoverPath
+        franchise.sampleLocalCoverPath,
+        isLiteMode
     ) {
         CoverUrlOptimizer.resolveCoverCandidates(
             category = franchise.category,
             remoteCoverUrl = franchise.sampleRemoteCoverUrl,
             thumbnailLink = franchise.sampleThumbnailLink,
             localCoverPath = franchise.sampleLocalCoverPath,
-            highRes = false
+            highRes = false,
+            liteMode = isLiteMode
         )
     }
     var candidateIndex by remember(coverCandidates) { mutableIntStateOf(0) }
@@ -625,17 +665,29 @@ fun FranchiseCollectionCard(
                 contentAlignment = Alignment.Center
             ) {
                 if (coverModel != null) {
-                    val request = remember(coverModel, franchise.sampleDriveFileId) {
+                    val request = remember(coverModel, franchise.sampleDriveFileId, isLiteMode) {
                         val builder = ImageRequest.Builder(context)
                             .data(coverModel)
-                            .crossfade(160)
                             .scale(Scale.FILL)
-                            .size(Size(220, 320))
                             .bitmapConfig(Bitmap.Config.RGB_565)
+                        if (isLiteMode) {
+                            builder
+                                .crossfade(false)
+                                .precision(Precision.INEXACT)
+                                .size(Size(140, 200))
+                        } else {
+                            builder
+                                .crossfade(160)
+                                .size(Size(220, 320))
+                        }
                         if (coverModel is String) {
                             builder.addHeader(
                                 DriveThumbnailRefreshInterceptor.HEADER_DRIVE_FILE_ID,
                                 franchise.sampleDriveFileId
+                            )
+                            builder.addHeader(
+                                DriveThumbnailRefreshInterceptor.HEADER_LITE_MODE,
+                                if (isLiteMode) "1" else "0"
                             )
                         }
                         builder.build()

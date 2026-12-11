@@ -60,18 +60,31 @@ class LibraryRepository(
     private val workManager: WorkManager get() = WorkManager.getInstance(context)
 
     companion object {
-        private val MANDATORY_PAGING_CONFIG = PagingConfig(
+        val MANDATORY_PAGING_CONFIG = PagingConfig(
             pageSize = 40,
             prefetchDistance = 20,
             enablePlaceholders = false,
             maxSize = 200
         )
+
+        val LITE_PAGING_CONFIG = PagingConfig(
+            pageSize = 20,
+            prefetchDistance = 6,
+            enablePlaceholders = false,
+            maxSize = 60
+        )
     }
 
-    fun observeLibraryPaged(filter: LibraryFilterState): Flow<PagingData<MediaItemEntity>> {
+    private fun pagingConfigFor(liteMode: Boolean): PagingConfig =
+        if (liteMode) LITE_PAGING_CONFIG else MANDATORY_PAGING_CONFIG
+
+    fun observeLibraryPaged(
+        filter: LibraryFilterState,
+        liteMode: Boolean = false
+    ): Flow<PagingData<MediaItemEntity>> {
         val query = MediaItemDao.buildFilteredQuery(filter)
         return Pager(
-            config = MANDATORY_PAGING_CONFIG,
+            config = pagingConfigFor(liteMode),
             pagingSourceFactory = { db.mediaItemDao().getPagedItemsRaw(query) }
         ).flow
     }
@@ -91,20 +104,21 @@ class LibraryRepository(
         }
     }
 
-    fun observeDownloadedPaged(): Flow<PagingData<MediaItemEntity>> {
+    fun observeDownloadedPaged(liteMode: Boolean = false): Flow<PagingData<MediaItemEntity>> {
         return Pager(
-            config = MANDATORY_PAGING_CONFIG,
+            config = pagingConfigFor(liteMode),
             pagingSourceFactory = { db.mediaItemDao().getDownloadedItemsPaging() }
         ).flow
     }
 
     fun observeFolderItemsPaged(
         folderId: String,
-        searchQuery: String = ""
+        searchQuery: String = "",
+        liteMode: Boolean = false
     ): Flow<PagingData<MediaItemEntity>> {
         val cleaned = searchQuery.trim()
         return Pager(
-            config = MANDATORY_PAGING_CONFIG,
+            config = pagingConfigFor(liteMode),
             pagingSourceFactory = {
                 if (cleaned.isEmpty()) {
                     db.mediaItemDao().getItemsInFolderPaging(folderId)
@@ -115,9 +129,12 @@ class LibraryRepository(
         ).flow
     }
 
-    fun observeSeriesGroupItemsPaged(seriesGroupName: String): Flow<PagingData<MediaItemEntity>> {
+    fun observeSeriesGroupItemsPaged(
+        seriesGroupName: String,
+        liteMode: Boolean = false
+    ): Flow<PagingData<MediaItemEntity>> {
         return Pager(
-            config = MANDATORY_PAGING_CONFIG,
+            config = pagingConfigFor(liteMode),
             pagingSourceFactory = { db.mediaItemDao().getItemsBySeriesGroupPaging(seriesGroupName) }
         ).flow
     }
@@ -305,10 +322,11 @@ class LibraryRepository(
     fun observeMetadataBatchWork(): Flow<List<WorkInfo>> =
         workManager.getWorkInfosForUniqueWorkFlow(MetadataBatchWorker.UNIQUE_WORK_NAME)
 
-    suspend fun enqueueBookBatchEnrichmentNow() {
-        val wifiOnly = settingsRepository.getSnapshot().wifiOnlySyncAndDownloads
+    suspend fun enqueueBookBatchEnrichmentNow(): Boolean {
+        val snap = settingsRepository.getSnapshot()
+        if (snap.liteModeEnabled) return false
         val constraints = Constraints.Builder()
-            .setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
+            .setRequiredNetworkType(if (snap.wifiOnlySyncAndDownloads) NetworkType.UNMETERED else NetworkType.CONNECTED)
             .build()
 
         val request = OneTimeWorkRequestBuilder<BookBatchEnrichmentWorker>()
@@ -321,14 +339,20 @@ class LibraryRepository(
             ExistingWorkPolicy.REPLACE,
             request
         )
+        return true
     }
 
     suspend fun setDailyAutoBookEnrichment(enabled: Boolean) {
+        val snap = settingsRepository.getSnapshot()
+        if (enabled && snap.liteModeEnabled) {
+            settingsRepository.setAutoDailyBookEnrichment(false)
+            cancelBookBatchEnrichment(includePeriodic = true)
+            return
+        }
         settingsRepository.setAutoDailyBookEnrichment(enabled)
         if (enabled) {
-            val wifiOnly = settingsRepository.getSnapshot().wifiOnlySyncAndDownloads
             val constraints = Constraints.Builder()
-                .setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
+                .setRequiredNetworkType(if (snap.wifiOnlySyncAndDownloads) NetworkType.UNMETERED else NetworkType.CONNECTED)
                 .build()
 
             val periodicRequest = PeriodicWorkRequestBuilder<BookBatchEnrichmentWorker>(24L, TimeUnit.HOURS)
@@ -367,10 +391,11 @@ class LibraryRepository(
         (taggedInfos + runningPeriodic).distinctBy { it.id }
     }
 
-    suspend fun enqueueComicSeriesBatchEnrichmentNow() {
-        val wifiOnly = settingsRepository.getSnapshot().wifiOnlySyncAndDownloads
+    suspend fun enqueueComicSeriesBatchEnrichmentNow(): Boolean {
+        val snap = settingsRepository.getSnapshot()
+        if (snap.liteModeEnabled) return false
         val constraints = Constraints.Builder()
-            .setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
+            .setRequiredNetworkType(if (snap.wifiOnlySyncAndDownloads) NetworkType.UNMETERED else NetworkType.CONNECTED)
             .build()
 
         val request = OneTimeWorkRequestBuilder<ComicSeriesBatchEnrichmentWorker>()
@@ -383,6 +408,7 @@ class LibraryRepository(
             ExistingWorkPolicy.REPLACE,
             request
         )
+        return true
     }
 
     fun cancelComicSeriesBatchEnrichment() {
@@ -390,6 +416,11 @@ class LibraryRepository(
         workManager.cancelUniqueWork(ComicSeriesBatchEnrichmentWorker.NEXT_HOUR_WORK_NAME)
         workManager.cancelAllWorkByTag(ComicSeriesBatchEnrichmentWorker.TAG_COMIC_BATCH)
         workManager.cancelAllWorkByTag(ComicSeriesBatchEnrichmentWorker.TAG_COMIC_BATCH_QUOTA_RETRY)
+    }
+
+    fun cancelAllAutoBatchEnrichmentForLiteMode() {
+        cancelBookBatchEnrichment(includePeriodic = true)
+        cancelComicSeriesBatchEnrichment()
     }
 
     fun observeComicSeriesBatchWork(): Flow<List<WorkInfo>> =

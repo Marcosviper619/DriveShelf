@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Wifi
@@ -79,6 +80,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
+import com.example.data.media.CoilImageLoaderFactory
 import com.example.data.storage.MetadataCatalogManager
 import com.example.data.update.UpdateConfig
 import com.example.domain.model.AppThemeMode
@@ -607,6 +609,61 @@ fun SettingsScreen(
                     }
                 }
 
+                // 4B. Modo Lite (Baixa RAM / Aparelhos Antigos)
+                SettingsSectionCard(title = "Desempenho e Memória") {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Speed,
+                                contentDescription = null,
+                                tint = if (settings.liteModeEnabled) cs.tertiary else cs.primary
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Text(
+                                    text = "Modo Lite — Aparelhos antigos / pouca RAM",
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                                Text(
+                                    text = "Capas ultraleves (RGB_565), cache 60 MB, Paging reduzido, sem animações e pausa enriquecimento automático em lote.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = settings.liteModeEnabled,
+                            onCheckedChange = viewModel::setLiteModeEnabled,
+                            modifier = Modifier.testTag("settings_lite_mode_switch")
+                        )
+                    }
+
+                    val ramLabel = if (viewModel.deviceTotalRamMb > 0L) {
+                        val ramGb = String.format(Locale("pt", "BR"), "%.1f GB", viewModel.deviceTotalRamMb / 1024f)
+                        if (viewModel.isLowRamDeviceDetected) {
+                            "RAM detectada: $ramGb • Aparelho com pouca RAM (ativado automaticamente na 1ª execução)."
+                        } else {
+                            "RAM detectada: $ramGb • Aparelho normal (desativado por padrão; você pode ativar manualmente)."
+                        }
+                    } else {
+                        "Auto-ativado na 1ª execução em aparelhos com ≤ 2 GB de RAM."
+                    }
+                    Text(
+                        text = ramLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant,
+                        modifier = Modifier.testTag("settings_lite_mode_ram_info")
+                    )
+                }
+
                 // 5. Metadata API Keys & Rate Limit
                 val hasEmbeddedGoogleBooksKey = BuildConfig.GOOGLE_BOOKS_API_KEY.trim().trim('"')
                     .let { it.isNotBlank() && !it.equals("UNSET", ignoreCase = true) }
@@ -732,6 +789,23 @@ fun SettingsScreen(
                                 )
                             }
 
+                            if (autoBatchState.isLiteModeEnabled) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = cs.tertiaryContainer.copy(alpha = 0.7f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("settings_auto_batch_lite_notice")
+                                ) {
+                                    Text(
+                                        text = "Pausado pelo Modo Lite para economizar RAM e bateria. A importação de catálogo (.zip / .json.gz) e o enriquecimento manual na tela de detalhes continuam funcionando normalmente.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = cs.onTertiaryContainer,
+                                        modifier = Modifier.padding(10.dp)
+                                    )
+                                }
+                            }
+
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -749,8 +823,9 @@ fun SettingsScreen(
                                     )
                                 }
                                 Switch(
-                                    checked = autoBatchState.autoDailyBookEnabled,
+                                    checked = autoBatchState.autoDailyBookEnabled && !autoBatchState.isLiteModeEnabled,
                                     onCheckedChange = viewModel::setAutoDailyBookEnrichment,
+                                    enabled = !autoBatchState.isLiteModeEnabled,
                                     modifier = Modifier.testTag("settings_auto_daily_books_switch")
                                 )
                             }
@@ -824,6 +899,7 @@ fun SettingsScreen(
                                     onValueChangeFinished = {
                                         viewModel.setBookBatchDailyLimit(dailyLimitSlider.toInt())
                                     },
+                                    enabled = !autoBatchState.isLiteModeEnabled,
                                     valueRange = 200f..900f,
                                     steps = 13,
                                     modifier = Modifier.testTag("settings_book_batch_limit_slider")
@@ -858,7 +934,8 @@ fun SettingsScreen(
                             } else {
                                 FilledTonalButton(
                                     onClick = viewModel::startBookBatchNow,
-                                    enabled = autoBatchState.pendingBooksCount > 0 &&
+                                    enabled = !autoBatchState.isLiteModeEnabled &&
+                                        autoBatchState.pendingBooksCount > 0 &&
                                         autoBatchState.booksProcessedToday < autoBatchState.bookDailyLimit,
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -910,7 +987,8 @@ fun SettingsScreen(
                             } else {
                                 OutlinedButton(
                                     onClick = viewModel::startComicSeriesBatchNow,
-                                    enabled = autoBatchState.pendingComicSeriesCount > 0,
+                                    enabled = !autoBatchState.isLiteModeEnabled &&
+                                        autoBatchState.pendingComicSeriesCount > 0,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .testTag("settings_start_comic_batch_button")
@@ -1013,7 +1091,11 @@ fun SettingsScreen(
                     StatLine("Livros / Quadrinhos / Revistas", "${stats.booksCount} / ${stats.comicsCount} / ${stats.magazinesCount}")
                     StatLine("Com metadados enriquecidos", "${stats.enrichedCount} (${stats.pendingMetadataCount} pendentes)")
                     StatLine("Disponíveis offline", "${stats.downloadedCount} (${FilenameParser.formatFileSize(stats.downloadedBytes)})")
-                    StatLine("Cache de capas (limite 400 MB)", FilenameParser.formatFileSize(coverCacheBytes))
+                    val diskCacheLimitMb = CoilImageLoaderFactory.diskCacheLimitMb(settings.liteModeEnabled)
+                    StatLine(
+                        label = "Cache de capas (limite ${diskCacheLimitMb} MB${if (settings.liteModeEnabled) " • Lite" else ""})",
+                        value = FilenameParser.formatFileSize(coverCacheBytes)
+                    )
 
                     OutlinedButton(
                         onClick = viewModel::clearCoverCache,

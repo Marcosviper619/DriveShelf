@@ -24,6 +24,11 @@ class DriveShelfApplication : Application(), Configuration.Provider, ImageLoader
         NotificationHelper.ensureChannels(this)
         container.appUpdater.cleanupOldApks()
         appScope.launch {
+            val effectiveLiteMode = container.settingsRepository.initializeLiteModeDefaultIfUnset()
+            container.applyLiteModeImageLoader(effectiveLiteMode)
+            if (effectiveLiteMode) {
+                container.libraryRepository.cancelAllAutoBatchEnrichmentForLiteMode()
+            }
             container.catalogReclassificationService.reclassifyIfNeeded()
         }
     }

@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.paging.compose.LazyPagingItems
 import androidx.paging.compose.collectAsLazyPagingItems
+import androidx.paging.compose.itemContentType
 import androidx.paging.compose.itemKey
 import com.example.R
 import com.example.data.local.dao.FolderSummary
@@ -144,8 +145,18 @@ fun FoldersScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            val autoResolvedColumns = resolveAutoShelfColumns(maxWidth)
-            val resolvedColumns = resolveShelfGridColumns(activeShelfViewMode, maxWidth)
+            val isLiteMode = settings.liteModeEnabled
+            val autoResolvedColumns = resolveAutoShelfColumns(
+                availableWidth = maxWidth,
+                isLandscape = isLandscape,
+                liteMode = isLiteMode
+            )
+            val resolvedColumns = resolveShelfGridColumns(
+                mode = activeShelfViewMode,
+                availableWidth = maxWidth,
+                isLandscape = isLandscape,
+                liteMode = isLiteMode
+            )
 
             Column(modifier = Modifier.fillMaxSize()) {
             // Header
@@ -293,6 +304,8 @@ fun FoldersScreen(
                         autoResolvedColumns = autoResolvedColumns,
                         resolvedColumns = resolvedColumns,
                         isLandscape = isLandscape,
+                        isLiteMode = isLiteMode,
+                        isTestMode = settings.isTestMode,
                         onNavigateToBreadcrumbIndex = viewModel::navigateToBreadcrumbIndex,
                         onOpenFolder = viewModel::openFolder,
                         onOpenDetails = onOpenDetails,
@@ -331,7 +344,8 @@ fun FoldersScreen(
                                 seriesGridState.scrollToItem(0)
                             }
 
-                            LaunchedEffect(seriesGridState, seriesItems.itemCount) {
+                            LaunchedEffect(seriesGridState, seriesItems.itemCount, isLiteMode, settings.isTestMode) {
+                                if (isLiteMode || settings.isTestMode) return@LaunchedEffect
                                 snapshotFlow {
                                     seriesGridState.layoutInfo.visibleItemsInfo.map { it.index }
                                 }
@@ -360,7 +374,8 @@ fun FoldersScreen(
                             ) {
                                 items(
                                     count = seriesItems.itemCount,
-                                    key = seriesItems.itemKey { "series_item_${it.driveFileId}" }
+                                    key = seriesItems.itemKey { "series_item_${it.driveFileId}" },
+                                    contentType = seriesItems.itemContentType { "series_media_item" }
                                 ) { index ->
                                     val item = seriesItems[index]
                                     if (item != null) {
@@ -374,7 +389,8 @@ fun FoldersScreen(
                             }
                         } else {
                             val seriesListState = rememberLazyListState()
-                            LaunchedEffect(seriesListState, seriesItems.itemCount) {
+                            LaunchedEffect(seriesListState, seriesItems.itemCount, isLiteMode, settings.isTestMode) {
+                                if (isLiteMode || settings.isTestMode) return@LaunchedEffect
                                 snapshotFlow {
                                     seriesListState.layoutInfo.visibleItemsInfo.map { it.index }
                                 }
@@ -398,7 +414,8 @@ fun FoldersScreen(
                             ) {
                                 items(
                                     count = seriesItems.itemCount,
-                                    key = seriesItems.itemKey { "series_item_${it.driveFileId}" }
+                                    key = seriesItems.itemKey { "series_item_${it.driveFileId}" },
+                                    contentType = seriesItems.itemContentType { "series_media_item" }
                                 ) { index ->
                                     val item = seriesItems[index]
                                     if (item != null) {
@@ -423,7 +440,8 @@ fun FoldersScreen(
                             ) {
                                 items(
                                     items = selectedFranchiseSeries,
-                                    key = { "franchise_series_${it.seriesGroupName}" }
+                                    key = { "franchise_series_${it.seriesGroupName}" },
+                                    contentType = { "grouped_series" }
                                 ) { series ->
                                     GroupedSeriesCard(
                                         series = series,
@@ -465,7 +483,13 @@ fun FoldersScreen(
                             ) {
                                 items(
                                     items = seriesAndFranchiseEntries,
-                                    key = { it.key }
+                                    key = { it.key },
+                                    contentType = { entry ->
+                                        when (entry) {
+                                            is SeriesOrFranchiseEntry.FranchiseCollection -> "franchise_card"
+                                            is SeriesOrFranchiseEntry.SingleSeries -> "grouped_series"
+                                        }
+                                    }
                                 ) { entry ->
                                     when (entry) {
                                         is SeriesOrFranchiseEntry.FranchiseCollection -> {
@@ -513,6 +537,8 @@ private fun DriveFolderBrowserContent(
     autoResolvedColumns: Int,
     resolvedColumns: Int,
     isLandscape: Boolean,
+    isLiteMode: Boolean,
+    isTestMode: Boolean,
     onNavigateToBreadcrumbIndex: (Int) -> Unit,
     onOpenFolder: (FolderSummary) -> Unit,
     onOpenDetails: (String) -> Unit,
@@ -588,7 +614,8 @@ private fun DriveFolderBrowserContent(
             gridState.scrollToItem(0)
         }
 
-        LaunchedEffect(gridState, folderItems.itemCount, filesOffset) {
+        LaunchedEffect(gridState, folderItems.itemCount, filesOffset, isLiteMode, isTestMode) {
+            if (isLiteMode || isTestMode) return@LaunchedEffect
             snapshotFlow {
                 gridState.layoutInfo.visibleItemsInfo.map { it.index }
             }
@@ -623,6 +650,7 @@ private fun DriveFolderBrowserContent(
             if (childFolders.isNotEmpty()) {
                 item(
                     key = "subfolders_header",
+                    contentType = "section_header",
                     span = { GridItemSpan(maxLineSpan) }
                 ) {
                     Text(
@@ -635,6 +663,7 @@ private fun DriveFolderBrowserContent(
                 gridItems(
                     items = childFolders,
                     key = { "folder_${it.folderId}" },
+                    contentType = { "folder_summary" },
                     span = { GridItemSpan(maxLineSpan) }
                 ) { folder ->
                     FolderSummaryCard(
@@ -648,6 +677,7 @@ private fun DriveFolderBrowserContent(
             if (folderItems.itemCount > 0) {
                 item(
                     key = "files_header",
+                    contentType = "section_header",
                     span = { GridItemSpan(maxLineSpan) }
                 ) {
                     Text(
@@ -659,7 +689,8 @@ private fun DriveFolderBrowserContent(
                 }
                 items(
                     count = folderItems.itemCount,
-                    key = folderItems.itemKey { "file_${it.driveFileId}" }
+                    key = folderItems.itemKey { "file_${it.driveFileId}" },
+                    contentType = folderItems.itemContentType { "folder_media_item" }
                 ) { index ->
                     val item = folderItems[index]
                     if (item != null) {
@@ -679,7 +710,8 @@ private fun DriveFolderBrowserContent(
             listState.scrollToItem(0)
         }
 
-        LaunchedEffect(listState, folderItems.itemCount, filesOffset) {
+        LaunchedEffect(listState, folderItems.itemCount, filesOffset, isLiteMode, isTestMode) {
+            if (isLiteMode || isTestMode) return@LaunchedEffect
             snapshotFlow {
                 listState.layoutInfo.visibleItemsInfo.map { it.index }
             }
@@ -708,7 +740,7 @@ private fun DriveFolderBrowserContent(
         ) {
             if (childFolders.isNotEmpty()) {
                 if (!isRootLevel) {
-                    item(key = "subfolders_header") {
+                    item(key = "subfolders_header", contentType = "section_header") {
                         Text(
                             text = "Subpastas (${childFolders.size})",
                             style = MaterialTheme.typography.titleSmall,
@@ -717,7 +749,11 @@ private fun DriveFolderBrowserContent(
                         )
                     }
                 }
-                items(childFolders, key = { "folder_${it.folderId}" }) { folder ->
+                items(
+                    items = childFolders,
+                    key = { "folder_${it.folderId}" },
+                    contentType = { "folder_summary" }
+                ) { folder ->
                     FolderSummaryCard(
                         folder = folder,
                         isRootLevel = isRootLevel,
@@ -727,7 +763,7 @@ private fun DriveFolderBrowserContent(
             }
 
             if (folderItems.itemCount > 0) {
-                item(key = "files_header") {
+                item(key = "files_header", contentType = "section_header") {
                     Text(
                         text = "Arquivos nesta pasta (${folderItems.itemCount})",
                         style = MaterialTheme.typography.titleSmall,
@@ -737,7 +773,8 @@ private fun DriveFolderBrowserContent(
                 }
                 items(
                     count = folderItems.itemCount,
-                    key = folderItems.itemKey { "file_${it.driveFileId}" }
+                    key = folderItems.itemKey { "file_${it.driveFileId}" },
+                    contentType = folderItems.itemContentType { "folder_media_item" }
                 ) { index ->
                     val item = folderItems[index]
                     if (item != null) {

@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -93,6 +94,10 @@ class FoldersViewModel(
     val settings: StateFlow<AppSettings> = settingsRepository.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettings())
 
+    private val liteModeFlow: Flow<Boolean> = settingsRepository.settingsFlow
+        .map { it.liteModeEnabled }
+        .distinctUntilChanged()
+
     private val _viewMode = MutableStateFlow(FoldersViewMode.FOLDER_TREE)
     val viewMode: StateFlow<FoldersViewMode> = _viewMode.asStateFlow()
 
@@ -145,12 +150,17 @@ class FoldersViewModel(
     val currentFolderItems: Flow<PagingData<MediaItemEntity>> = combine(
         _breadcrumbs,
         debouncedFolderSearch,
+        liteModeFlow,
         databaseGeneration
-    ) { stack, query, _ ->
-        stack.lastOrNull()?.folderId to query
-    }.flatMapLatest { (folderId, query) ->
+    ) { stack, query, liteMode, _ ->
+        Triple(stack.lastOrNull()?.folderId, query, liteMode)
+    }.flatMapLatest { (folderId, query, liteMode) ->
         if (folderId == null) flowOf(PagingData.empty())
-        else repository.observeFolderItemsPaged(folderId = folderId, searchQuery = query)
+        else repository.observeFolderItemsPaged(
+            folderId = folderId,
+            searchQuery = query,
+            liteMode = liteMode
+        )
     }.cachedIn(viewModelScope)
 
     val groupedSeries: StateFlow<List<GroupedSeriesSummary>> = combine(
@@ -192,11 +202,12 @@ class FoldersViewModel(
 
     val selectedSeriesItems: Flow<PagingData<MediaItemEntity>> = combine(
         _selectedSeriesGroup,
+        liteModeFlow,
         databaseGeneration
-    ) { seriesName, _ -> seriesName }
-        .flatMapLatest { seriesName ->
+    ) { seriesName, liteMode, _ -> seriesName to liteMode }
+        .flatMapLatest { (seriesName, liteMode) ->
             if (seriesName.isNullOrBlank()) flowOf(PagingData.empty())
-            else repository.observeSeriesGroupItemsPaged(seriesName)
+            else repository.observeSeriesGroupItemsPaged(seriesName, liteMode = liteMode)
         }
         .cachedIn(viewModelScope)
 
@@ -248,7 +259,10 @@ class FoldersViewModel(
     }
 
     fun onVisibleItemsChanged(visibleItems: List<MediaItemEntity>) {
-        viewportPrefetchManager.enqueueVisibleItems(visibleItems)
+        val currentSettings = settings.value
+        if (!currentSettings.isTestMode && !currentSettings.liteModeEnabled) {
+            viewportPrefetchManager.enqueueVisibleItems(visibleItems)
+        }
     }
 
     fun openFolder(folder: FolderSummary) {

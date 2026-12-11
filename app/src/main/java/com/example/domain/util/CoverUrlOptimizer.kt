@@ -27,10 +27,11 @@ object CoverUrlOptimizer {
         remoteCoverUrl: String?,
         thumbnailLink: String?,
         localCoverPath: String?,
-        highRes: Boolean
+        highRes: Boolean,
+        liteMode: Boolean = false
     ): List<Any> {
-        val remote = upgrade(remoteCoverUrl, highRes = highRes)
-        val driveThumb = upgrade(thumbnailLink, highRes = highRes)
+        val remote = upgrade(remoteCoverUrl, highRes = highRes, liteMode = liteMode)
+        val driveThumb = upgrade(thumbnailLink, highRes = highRes, liteMode = liteMode)
         val localFile = localCoverPath
             ?.trim()
             ?.takeIf { it.isNotBlank() }
@@ -44,14 +45,20 @@ object CoverUrlOptimizer {
         return ordered.filterNotNull().distinct()
     }
 
-    fun upgrade(url: String?, highRes: Boolean): String? {
+    fun upgrade(url: String?, highRes: Boolean, liteMode: Boolean = false): String? {
         val raw = url?.trim()?.takeIf { it.isNotBlank() } ?: return null
         var result = raw.replace("http://", "https://", ignoreCase = true)
         val lower = result.lowercase()
 
-        // 1. Google Drive / Googleusercontent thumbnails (=s220 -> =s600 or =s800)
+        // 1. Google Drive / Googleusercontent thumbnails
+        // Normal: =s600 (grid) / =s800 (details) | Lite: =s240 (grid) / =s480 (details)
         if (isGoogleDriveThumbnailUrl(lower)) {
-            val targetSize = if (highRes) "=s800" else "=s600"
+            val targetSize = when {
+                liteMode && highRes -> "=s480"
+                liteMode -> "=s240"
+                highRes -> "=s800"
+                else -> "=s600"
+            }
             result = if (DRIVE_SIZE_SUFFIX_REGEX.containsMatchIn(result)) {
                 DRIVE_SIZE_SUFFIX_REGEX.replace(result, targetSize)
             } else if (!lower.contains("alt=media") && lower.contains("googleusercontent.com")) {
@@ -62,9 +69,19 @@ object CoverUrlOptimizer {
             return result
         }
 
-        // 2. Google Books covers: strip &edge=curl, upgrade zoom=1 -> zoom=2 (grid) or zoom=0 (details)
+        // 2. Google Books covers:
+        // Normal: strip &edge=curl, zoom=2 (grid) or zoom=0 (details)
+        // Lite: strip &edge=curl, force lightweight zoom=1 for low RAM & disk footprint
         if (isGoogleBooksUrl(lower)) {
             result = GOOGLE_BOOKS_CURL_REGEX.replace(result, "")
+            if (liteMode) {
+                if (GOOGLE_BOOKS_ZOOM_REGEX.containsMatchIn(result)) {
+                    result = GOOGLE_BOOKS_ZOOM_REGEX.replace(result) { match ->
+                        "${match.groupValues[1]}1"
+                    }
+                }
+                return result
+            }
             val targetZoom = if (highRes) "0" else "2"
             if (GOOGLE_BOOKS_ZOOM_REGEX.containsMatchIn(result)) {
                 result = GOOGLE_BOOKS_ZOOM_REGEX.replace(result) { match ->
@@ -79,9 +96,26 @@ object CoverUrlOptimizer {
             return result
         }
 
-        // 3. Comic Vine covers: medium on grid, super/large on details (never icon_url/thumb_url)
+        // 3. Comic Vine covers:
+        // Normal: scale_medium (grid) / scale_large (details)
+        // Lite: scale_small (grid) / scale_medium (details)
         if (lower.contains("comicvine.gamespot.com") || lower.contains("comicvine")) {
-            result = if (highRes) {
+            result = if (liteMode) {
+                if (highRes) {
+                    result
+                        .replace("/scale_super/", "/scale_medium/", ignoreCase = true)
+                        .replace("/scale_large/", "/scale_medium/", ignoreCase = true)
+                        .replace("/square_avatar/", "/scale_medium/", ignoreCase = true)
+                        .replace("/square_mini/", "/scale_medium/", ignoreCase = true)
+                } else {
+                    result
+                        .replace("/scale_super/", "/scale_small/", ignoreCase = true)
+                        .replace("/scale_large/", "/scale_small/", ignoreCase = true)
+                        .replace("/scale_medium/", "/scale_small/", ignoreCase = true)
+                        .replace("/square_avatar/", "/scale_small/", ignoreCase = true)
+                        .replace("/square_mini/", "/scale_small/", ignoreCase = true)
+                }
+            } else if (highRes) {
                 result
                     .replace("/scale_small/", "/scale_large/", ignoreCase = true)
                     .replace("/scale_medium/", "/scale_large/", ignoreCase = true)
@@ -89,6 +123,7 @@ object CoverUrlOptimizer {
                     .replace("/square_mini/", "/scale_large/", ignoreCase = true)
             } else {
                 result
+                    .replace("/scale_super/", "/scale_medium/", ignoreCase = true)
                     .replace("/scale_small/", "/scale_medium/", ignoreCase = true)
                     .replace("/scale_large/", "/scale_medium/", ignoreCase = true)
                     .replace("/square_avatar/", "/scale_medium/", ignoreCase = true)
@@ -101,34 +136,54 @@ object CoverUrlOptimizer {
     }
 
     /**
-     * Selects the highest-resolution Google Books cover in strict priority order:
-     * extraLarge -> large -> medium -> small -> thumbnail -> smallThumbnail.
+     * Selects the best Google Books cover:
+     * - Normal: extraLarge -> large -> medium -> small -> thumbnail -> smallThumbnail.
+     * - Lite: thumbnail -> smallThumbnail -> small -> medium -> large -> extraLarge.
      */
-    fun selectGoogleBooksCover(links: GoogleBookImageLinks?, highRes: Boolean = true): String? {
+    fun selectGoogleBooksCover(
+        links: GoogleBookImageLinks?,
+        highRes: Boolean = true,
+        liteMode: Boolean = false
+    ): String? {
         if (links == null) return null
-        val chosen = links.extraLarge
-            ?: links.large
-            ?: links.medium
-            ?: links.small
-            ?: links.thumbnail
-            ?: links.smallThumbnail
-            ?: return null
-        return upgrade(chosen, highRes = highRes)
+        val chosen = if (liteMode) {
+            links.thumbnail
+                ?: links.smallThumbnail
+                ?: links.small
+                ?: links.medium
+                ?: links.large
+                ?: links.extraLarge
+        } else {
+            links.extraLarge
+                ?: links.large
+                ?: links.medium
+                ?: links.small
+                ?: links.thumbnail
+                ?: links.smallThumbnail
+        } ?: return null
+        return upgrade(chosen, highRes = highRes, liteMode = liteMode)
     }
 
     /**
-     * Selects Comic Vine cover without ever using icon_url or thumb_url:
-     * - Grid (`highRes = false`): medium_url -> super_url -> small_url
-     * - Details (`highRes = true`): super_url -> medium_url -> small_url
+     * Selects Comic Vine cover:
+     * - Normal Grid (`highRes = false`): medium_url -> super_url -> small_url
+     * - Normal Details (`highRes = true`): super_url -> medium_url -> small_url
+     * - Lite Grid (`liteMode = true, highRes = false`): thumb_url -> small_url -> medium_url -> super_url
+     * - Lite Details (`liteMode = true, highRes = true`): small_url -> medium_url -> thumb_url -> super_url
      */
-    fun selectComicVineCover(image: ComicVineImage?, highRes: Boolean = true): String? {
+    fun selectComicVineCover(
+        image: ComicVineImage?,
+        highRes: Boolean = true,
+        liteMode: Boolean = false
+    ): String? {
         if (image == null) return null
-        val chosen = if (highRes) {
-            image.superUrl ?: image.mediumUrl ?: image.smallUrl
-        } else {
-            image.mediumUrl ?: image.superUrl ?: image.smallUrl
+        val chosen = when {
+            liteMode && !highRes -> image.thumbUrl ?: image.smallUrl ?: image.mediumUrl ?: image.superUrl
+            liteMode && highRes -> image.smallUrl ?: image.mediumUrl ?: image.thumbUrl ?: image.superUrl
+            highRes -> image.superUrl ?: image.mediumUrl ?: image.smallUrl
+            else -> image.mediumUrl ?: image.superUrl ?: image.smallUrl
         } ?: return null
-        return upgrade(chosen, highRes = highRes)
+        return upgrade(chosen, highRes = highRes, liteMode = liteMode)
     }
 
     /**

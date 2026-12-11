@@ -62,8 +62,18 @@ fun FavoritesScreen(
     val cs = MaterialTheme.colorScheme
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-        val autoResolvedColumns = resolveAutoShelfColumns(maxWidth)
-        val resolvedColumns = resolveShelfGridColumns(activeViewMode, maxWidth)
+        val isLiteMode = settings.liteModeEnabled
+        val autoResolvedColumns = resolveAutoShelfColumns(
+            availableWidth = maxWidth,
+            isLandscape = isLandscape,
+            liteMode = isLiteMode
+        )
+        val resolvedColumns = resolveShelfGridColumns(
+            mode = activeViewMode,
+            availableWidth = maxWidth,
+            isLandscape = isLandscape,
+            liteMode = isLiteMode
+        )
         val gridSpacing = shelfGridSpacingFor(resolvedColumns)
 
         Column(modifier = Modifier.fillMaxSize()) {
@@ -158,11 +168,7 @@ fun FavoritesScreen(
                 }
 
                 else -> {
-                    AnimatedContent(
-                        targetState = activeViewMode == LibraryViewMode.LIST,
-                        label = "favorites_view_mode_transition",
-                        modifier = Modifier.weight(1f)
-                    ) { isListMode ->
+                    val renderFavoritesContent: @Composable (Boolean) -> Unit = { isListMode ->
                         if (!isListMode) {
                             LazyVerticalGrid(
                                 columns = GridCells.Fixed(resolvedColumns),
@@ -178,7 +184,8 @@ fun FavoritesScreen(
                             ) {
                                 items(
                                     items = uiState.filteredFavorites,
-                                    key = { it.driveFileId }
+                                    key = { it.driveFileId },
+                                    contentType = { "favorite_media_item" }
                                 ) { item ->
                                     MediaGridCard(
                                         item = item,
@@ -197,7 +204,8 @@ fun FavoritesScreen(
                             ) {
                                 items(
                                     items = uiState.filteredFavorites,
-                                    key = { it.driveFileId }
+                                    key = { it.driveFileId },
+                                    contentType = { "favorite_media_item" }
                                 ) { item ->
                                     MediaCompactListRow(
                                         item = item,
@@ -205,6 +213,20 @@ fun FavoritesScreen(
                                     )
                                 }
                             }
+                        }
+                    }
+
+                    if (isLiteMode) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            renderFavoritesContent(activeViewMode == LibraryViewMode.LIST)
+                        }
+                    } else {
+                        AnimatedContent(
+                            targetState = activeViewMode == LibraryViewMode.LIST,
+                            label = "favorites_view_mode_transition",
+                            modifier = Modifier.weight(1f)
+                        ) { isListMode ->
+                            renderFavoritesContent(isListMode)
                         }
                     }
                 }

@@ -64,6 +64,7 @@ import com.example.domain.model.LibraryFilterState
 import com.example.domain.model.MediaCategory
 import com.example.domain.model.MetadataStatus
 import com.example.domain.model.SortOption
+import com.example.ui.theme.LocalLiteMode
 import java.util.Locale
 
 /**
@@ -92,6 +93,7 @@ fun LibrarySideFilterPanelContent(
     modifier: Modifier = Modifier
 ) {
     val cs = MaterialTheme.colorScheme
+    val isLiteMode = LocalLiteMode.current
     val showPublishersSection = (filter.category == null || filter.category == MediaCategory.QUADRINHOS) &&
         publishers.isNotEmpty()
 
@@ -160,7 +162,7 @@ fun LibrarySideFilterPanelContent(
         ) {
             // 1. Gêneros / Categorias
             if (genres.isNotEmpty()) {
-                item(key = "section_genres_header") {
+                item(key = "section_genres_header", contentType = "section_header") {
                     CollapsibleSideSectionHeader(
                         title = "Gêneros / Categorias",
                         icon = Icons.Filled.Category,
@@ -170,12 +172,8 @@ fun LibrarySideFilterPanelContent(
                         testTag = "section_genres_header"
                     )
                 }
-                item(key = "section_genres_body") {
-                    AnimatedVisibility(
-                        visible = genresExpanded,
-                        enter = expandVertically(),
-                        exit = shrinkVertically()
-                    ) {
+                item(key = "section_genres_body", contentType = "section_body") {
+                    LiteAwareExpandable(visible = genresExpanded, isLiteMode = isLiteMode) {
                         Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)) {
                             SideFilterItemRow(
                                 label = "Todos os gêneros",
@@ -196,7 +194,7 @@ fun LibrarySideFilterPanelContent(
                         }
                     }
                 }
-                item(key = "divider_genres") {
+                item(key = "divider_genres", contentType = "divider") {
                     HorizontalDivider(
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                         color = cs.outlineVariant.copy(alpha = 0.4f)
@@ -206,7 +204,7 @@ fun LibrarySideFilterPanelContent(
 
             // 2. Editoras (Quadrinhos / Todos)
             if (showPublishersSection) {
-                item(key = "section_publishers_header") {
+                item(key = "section_publishers_header", contentType = "section_header") {
                     CollapsibleSideSectionHeader(
                         title = "Editoras",
                         icon = Icons.Filled.MenuBook,
@@ -216,12 +214,8 @@ fun LibrarySideFilterPanelContent(
                         testTag = "section_publishers_header"
                     )
                 }
-                item(key = "section_publishers_body") {
-                    AnimatedVisibility(
-                        visible = publishersExpanded,
-                        enter = expandVertically(),
-                        exit = shrinkVertically()
-                    ) {
+                item(key = "section_publishers_body", contentType = "section_body") {
+                    LiteAwareExpandable(visible = publishersExpanded, isLiteMode = isLiteMode) {
                         Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)) {
                             SideFilterItemRow(
                                 label = "Todas as editoras",
@@ -242,7 +236,7 @@ fun LibrarySideFilterPanelContent(
                         }
                     }
                 }
-                item(key = "divider_publishers") {
+                item(key = "divider_publishers", contentType = "divider") {
                     HorizontalDivider(
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                         color = cs.outlineVariant.copy(alpha = 0.4f)
@@ -252,7 +246,7 @@ fun LibrarySideFilterPanelContent(
 
             // 3. Franquias / Coleções
             if (franchises.isNotEmpty()) {
-                item(key = "section_franchises_header") {
+                item(key = "section_franchises_header", contentType = "section_header") {
                     CollapsibleSideSectionHeader(
                         title = "Franquias / Coleções",
                         icon = Icons.Filled.CollectionsBookmark,
@@ -262,12 +256,8 @@ fun LibrarySideFilterPanelContent(
                         testTag = "section_franchises_header"
                     )
                 }
-                item(key = "section_franchises_body") {
-                    AnimatedVisibility(
-                        visible = franchisesExpanded,
-                        enter = expandVertically(),
-                        exit = shrinkVertically()
-                    ) {
+                item(key = "section_franchises_body", contentType = "section_body") {
+                    LiteAwareExpandable(visible = franchisesExpanded, isLiteMode = isLiteMode) {
                         Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)) {
                             SideFilterItemRow(
                                 label = "Todas as franquias",
@@ -288,7 +278,7 @@ fun LibrarySideFilterPanelContent(
                         }
                     }
                 }
-                item(key = "divider_franchises") {
+                item(key = "divider_franchises", contentType = "divider") {
                     HorizontalDivider(
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                         color = cs.outlineVariant.copy(alpha = 0.4f)
@@ -297,7 +287,7 @@ fun LibrarySideFilterPanelContent(
             }
 
             // 4. Ordenar e Refinar (Sort, Format, Status, Rating, Offline, Batch Enrich)
-            item(key = "section_advanced_header") {
+            item(key = "section_advanced_header", contentType = "section_header") {
                 val advancedActiveCount = remember(filter) {
                     var c = 0
                     if (filter.format != null) c++
@@ -315,12 +305,8 @@ fun LibrarySideFilterPanelContent(
                     testTag = "section_advanced_header"
                 )
             }
-            item(key = "section_advanced_body") {
-                AnimatedVisibility(
-                    visible = advancedExpanded,
-                    enter = expandVertically(),
-                    exit = shrinkVertically()
-                ) {
+            item(key = "section_advanced_body", contentType = "section_body") {
+                LiteAwareExpandable(visible = advancedExpanded, isLiteMode = isLiteMode) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -455,6 +441,27 @@ fun LibrarySideFilterPanelContent(
                 Spacer(modifier = Modifier.width(8.dp))
                 Text("Limpar filtros")
             }
+        }
+    }
+}
+
+@Composable
+private fun LiteAwareExpandable(
+    visible: Boolean,
+    isLiteMode: Boolean,
+    content: @Composable () -> Unit
+) {
+    if (isLiteMode) {
+        if (visible) {
+            content()
+        }
+    } else {
+        AnimatedVisibility(
+            visible = visible,
+            enter = expandVertically(),
+            exit = shrinkVertically()
+        ) {
+            content()
         }
     }
 }

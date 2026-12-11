@@ -4,6 +4,7 @@ import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -44,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.paging.LoadState
 import androidx.paging.compose.collectAsLazyPagingItems
+import androidx.paging.compose.itemContentType
 import androidx.paging.compose.itemKey
 import com.example.R
 import com.example.domain.model.LibraryViewMode
@@ -73,8 +75,18 @@ fun DownloadsScreen(
     val activeViewMode = settings.viewModeForOrientation(isLandscape)
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-        val autoResolvedColumns = resolveAutoShelfColumns(maxWidth)
-        val resolvedColumns = resolveShelfGridColumns(activeViewMode, maxWidth)
+        val isLiteMode = settings.liteModeEnabled
+        val autoResolvedColumns = resolveAutoShelfColumns(
+            availableWidth = maxWidth,
+            isLandscape = isLandscape,
+            liteMode = isLiteMode
+        )
+        val resolvedColumns = resolveShelfGridColumns(
+            mode = activeViewMode,
+            availableWidth = maxWidth,
+            isLandscape = isLandscape,
+            liteMode = isLiteMode
+        )
         val gridSpacing = shelfGridSpacingFor(resolvedColumns)
 
         Column(modifier = Modifier.fillMaxSize()) {
@@ -147,7 +159,11 @@ fun DownloadsScreen(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    items(activeDownloads, key = { it.driveFileId }) { active ->
+                    items(
+                        items = activeDownloads,
+                        key = { it.driveFileId },
+                        contentType = { "active_download" }
+                    ) { active ->
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = cs.primaryContainer.copy(alpha = 0.4f),
@@ -212,11 +228,7 @@ fun DownloadsScreen(
                     )
                 }
             } else {
-                AnimatedContent(
-                    targetState = activeViewMode == LibraryViewMode.LIST,
-                    label = "downloads_view_mode_transition",
-                    modifier = Modifier.weight(1f)
-                ) { isListMode ->
+                val renderDownloadsContent: @Composable (Boolean) -> Unit = { isListMode ->
                     if (!isListMode) {
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(resolvedColumns),
@@ -232,7 +244,8 @@ fun DownloadsScreen(
                         ) {
                             items(
                                 count = downloadedItems.itemCount,
-                                key = downloadedItems.itemKey { it.driveFileId }
+                                key = downloadedItems.itemKey { it.driveFileId },
+                                contentType = downloadedItems.itemContentType { "downloaded_media_item" }
                             ) { index ->
                                 val item = downloadedItems[index]
                                 if (item != null) {
@@ -254,7 +267,8 @@ fun DownloadsScreen(
                         ) {
                             items(
                                 count = downloadedItems.itemCount,
-                                key = downloadedItems.itemKey { it.driveFileId }
+                                key = downloadedItems.itemKey { it.driveFileId },
+                                contentType = downloadedItems.itemContentType { "downloaded_media_item" }
                             ) { index ->
                                 val item = downloadedItems[index]
                                 if (item != null) {
@@ -301,6 +315,20 @@ fun DownloadsScreen(
                                 }
                             }
                         }
+                    }
+                }
+
+                if (isLiteMode) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        renderDownloadsContent(activeViewMode == LibraryViewMode.LIST)
+                    }
+                } else {
+                    AnimatedContent(
+                        targetState = activeViewMode == LibraryViewMode.LIST,
+                        label = "downloads_view_mode_transition",
+                        modifier = Modifier.weight(1f)
+                    ) { isListMode ->
+                        renderDownloadsContent(isListMode)
                     }
                 }
             }

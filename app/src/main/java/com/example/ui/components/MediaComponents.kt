@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
+import coil.size.Precision
 import coil.size.Scale
 import coil.size.Size
 import com.example.data.local.dao.LibraryCollectionSummary
@@ -58,6 +59,7 @@ import com.example.data.media.DriveThumbnailRefreshInterceptor
 import com.example.domain.model.MediaCategory
 import com.example.domain.util.CoverUrlOptimizer
 import com.example.domain.util.FilenameParser
+import com.example.ui.theme.LocalLiteMode
 import java.util.Locale
 import kotlin.math.abs
 
@@ -65,9 +67,9 @@ import kotlin.math.abs
  * Memory-safe cover loader with category-specific display priority:
  * - Books (`LIVROS`): high-res API cover (`remoteCoverUrl`) first, `_DriveShelf_Capas` / local cover as fallback.
  * - Comics & Magazines (`QUADRINHOS` / `REVISTAS`): `_DriveShelf_Capas` / native Drive thumbnail first, local edition cover second, `remoteCoverUrl` only as fallback.
- * - Grid/List mode (`highResolution = false`): CoverUrlOptimizer(=s600/zoom=2/medium), 300x450 + RGB_565 to save RAM.
- * - Details mode (`highResolution = true`): CoverUrlOptimizer(=s800/zoom=0/super), ARGB_8888 + Size.ORIGINAL without aggressive downscale.
- * - Sends X-DriveShelf-FileId & X-DriveShelf-HighRes headers for automatic 403 refresh and zoom=1 fallback.
+ * - Normal mode: Grid (=s600/zoom=2/medium, 300x450 + RGB_565), Details (=s800/zoom=0/super, ARGB_8888 + Size.ORIGINAL).
+ * - Lite mode: Grid (=s240/zoom=1/small, 180x270 + RGB_565 + Precision.INEXACT, no crossfade), Details (=s480/zoom=1/medium, 360x540 + RGB_565, no crossfade).
+ * - Sends X-DriveShelf-FileId, X-DriveShelf-HighRes & X-DriveShelf-LiteMode headers for automatic 403 refresh and zoom=1 fallback.
  */
 @Composable
 fun MediaCoverImage(
@@ -76,19 +78,22 @@ fun MediaCoverImage(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val isLiteMode = LocalLiteMode.current
     val coverCandidates = remember(
         item.category,
         item.remoteCoverUrl,
         item.thumbnailLink,
         item.localCoverPath,
-        highResolution
+        highResolution,
+        isLiteMode
     ) {
         CoverUrlOptimizer.resolveCoverCandidates(
             category = item.category,
             remoteCoverUrl = item.remoteCoverUrl,
             thumbnailLink = item.thumbnailLink,
             localCoverPath = item.localCoverPath,
-            highRes = highResolution
+            highRes = highResolution,
+            liteMode = isLiteMode
         )
     }
 
@@ -100,25 +105,34 @@ fun MediaCoverImage(
         return
     }
 
-    val request = remember(coverModel, item.driveFileId, highResolution) {
+    val request = remember(coverModel, item.driveFileId, highResolution, isLiteMode) {
         val builder = ImageRequest.Builder(context)
             .data(coverModel)
-            .crossfade(180)
             .scale(Scale.FILL)
 
-        if (highResolution) {
+        if (isLiteMode) {
             builder
-                .size(Size.ORIGINAL)
-                .bitmapConfig(Bitmap.Config.ARGB_8888)
-        } else {
-            builder
-                .size(Size(300, 450))
+                .crossfade(false)
+                .precision(Precision.INEXACT)
                 .bitmapConfig(Bitmap.Config.RGB_565)
+                .size(if (highResolution) Size(360, 540) else Size(180, 270))
+        } else {
+            builder.crossfade(180)
+            if (highResolution) {
+                builder
+                    .size(Size.ORIGINAL)
+                    .bitmapConfig(Bitmap.Config.ARGB_8888)
+            } else {
+                builder
+                    .size(Size(300, 450))
+                    .bitmapConfig(Bitmap.Config.RGB_565)
+            }
         }
 
         if (coverModel is String) {
             builder.addHeader(DriveThumbnailRefreshInterceptor.HEADER_DRIVE_FILE_ID, item.driveFileId)
             builder.addHeader(DriveThumbnailRefreshInterceptor.HEADER_HIGH_RES, if (highResolution) "1" else "0")
+            builder.addHeader(DriveThumbnailRefreshInterceptor.HEADER_LITE_MODE, if (isLiteMode) "1" else "0")
         }
         builder.build()
     }
@@ -327,10 +341,12 @@ fun CollectionAlbumCard(
                 .background(cs.primary.copy(alpha = 0.35f))
         )
 
+        val isLiteMode = LocalLiteMode.current
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(cornerRadius),
             colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
+            elevation = if (isLiteMode) CardDefaults.cardElevation(defaultElevation = 0.dp) else CardDefaults.cardElevation(),
             border = BorderStroke(0.8.dp, cs.primary.copy(alpha = 0.28f))
         ) {
             Column {
@@ -611,6 +627,7 @@ fun MediaGridCard(
         else -> MaterialTheme.typography.bodySmall
     }
 
+    val isLiteMode = LocalLiteMode.current
     Card(
         modifier = modifier
             .fillMaxWidth()
@@ -618,6 +635,7 @@ fun MediaGridCard(
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(cornerRadius),
         colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
+        elevation = if (isLiteMode) CardDefaults.cardElevation(defaultElevation = 0.dp) else CardDefaults.cardElevation(),
         border = BorderStroke(0.5.dp, cs.outlineVariant)
     ) {
         Column {
